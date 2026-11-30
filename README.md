@@ -4,7 +4,7 @@
 ## Skills
 | Skill | 用途 | 版本 |
 |---|---|---|
-| [`media-scraping`](skills/media-scraping/SKILL.md) | 媒体库目录与文件重命名规范，硬链接入库 / 备份，刮削日志支持 Markdown（固定模板，`scripts/scrape_log.py` 生成）或数据库（SQLite / MySQL / PostgreSQL，md→数据库迁移，`runs` / `items` JSON 查询），以 Jellyfin + TMDB 为准 | 1.11 |
+| [`media-scraping`](skills/media-scraping/SKILL.md) | 媒体库目录与文件重命名规范，硬链接入库 / 备份，刮削日志支持 Markdown（固定模板，`scripts/scrape_log.py` 生成）或数据库（SQLite / MySQL / PostgreSQL，md→数据库迁移，`runs` / `items` JSON 查询），本地命名 recipe 注册表（同发布组、同发布布局复用脚本，入库前确定性 + Agent review），以 Jellyfin + TMDB 为准 | 1.12 |
 ## 安装
 把 skill 目录复制到 agent 扫描的位置即可，不需要重启。
 ```sh
@@ -23,6 +23,35 @@ cp -r skills/media-scraping ~/.claude/skills/
 # 只用软连接一次，后续直接 git pull 即可更新
 ln -sfn "$PWD/skills/media-scraping" ~/.dsh/skills/media-scraping
 
+```
+Windows（PowerShell）从远程仓库安装：
+```powershell
+# clone 或更新仓库
+$repo = Join-Path $env:USERPROFILE "agent-skills"
+if (Test-Path (Join-Path $repo ".git")) {
+    git -C $repo pull
+} else {
+    git clone https://github.com/shimu115/agent-skills.git $repo
+}
+
+# DSH（用户级）
+$dshSkills = Join-Path $env:USERPROFILE ".dsh\skills"
+New-Item -ItemType Directory -Force $dshSkills | Out-Null
+Copy-Item -Recurse -Force (Join-Path $repo "skills\media-scraping") $dshSkills
+
+# Claude Code 等其他 agent（按各自的约定目录）
+$claudeSkills = Join-Path $env:USERPROFILE ".claude\skills"
+New-Item -ItemType Directory -Force $claudeSkills | Out-Null
+Copy-Item -Recurse -Force (Join-Path $repo "skills\media-scraping") $claudeSkills
+```
+Windows 也可以用目录联接代替复制，`git pull` 后立即生效，且不需要管理员权限：
+```powershell
+$repo = Join-Path $env:USERPROFILE "agent-skills"
+$dshSkills = Join-Path $env:USERPROFILE ".dsh\skills"
+$link = Join-Path $dshSkills "media-scraping"
+New-Item -ItemType Directory -Force $dshSkills | Out-Null
+if (Test-Path $link) { throw "已存在：$link；请先确认并移除旧链接或目录" }
+New-Item -ItemType Junction -Path $link -Target (Join-Path $repo "skills\media-scraping")
 ```
 复制或软链整个 `media-scraping` 目录，`references/` 与 `scripts/` 才会一起安装；只复制 `SKILL.md` 会导致脚本缺失。
 
@@ -58,6 +87,8 @@ Anime/
 - 日志生成、md→数据库迁移与查询脚本：[`scripts/scrape_log.py`](skills/media-scraping/scripts/scrape_log.py)（Python 3.8+；`init` / `add` / `finish` / `validate` 仅标准库，`migrate` 与数据库查询需要 SQLAlchemy 与数据库驱动；用法见 [`references/scrape-log-tool.md`](skills/media-scraping/references/scrape-log-tool.md)）
 - 数据库查询：`runs` / `items` 输出统一 JSON，支持按时间、状态、媒体类型过滤与分页；查询只读
 - 数据库依赖（`migrate` / 查询）：`python -m pip install -r skills/media-scraping/scripts/database/requirements.txt`（SQLAlchemy、PyMySQL[rsa]、psycopg）
+- 命名 recipe：同发布组、同发布布局的脚本放在工作区 `recipes/`，注册表为 `data/recipes.db`；下次先 `find` 命中复用，未命中再写脚本。recipe 只生成命名计划，硬链接与移动由 [`scripts/recipe_tool.py`](skills/media-scraping/scripts/recipe_tool.py) 受控执行，源文件不移动；仅限本机可信工作区，仅标准库。用法见 [`references/recipe-tool.md`](skills/media-scraping/references/recipe-tool.md)，模板见 [`references/recipe-template.md`](skills/media-scraping/references/recipe-template.md)
+- 入库前 review：`plan` → 确定性 `review` → Agent 按规范做语义 review → `apply --agent-reviewed --note` → `verify`（入库再 `promote`）；不设人工审批步骤，无法确认即输出 `Needs Manual Review` 停止，不猜测
 前置条件：`ffprobe` 可用；下载目录与媒体库位于同一文件系统（硬链接前提）；可访问 Jellyfin 与 TMDB；日志脚本需要 Python 3.8+，随 skill 一起安装（不可用时按模板手写）；数据库迁移与查询需要上述依赖与可访问的数据库。
 ## 开发约定
 仓库自身的维护约定见 [AGENTS.md](AGENTS.md)。

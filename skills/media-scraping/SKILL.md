@@ -5,9 +5,9 @@ description: 整理、重命名、入库媒体库文件时使用。统一 Movies
 
 # Media Scraping Specification
 
-Version: 1.11
+Version: 1.12
 
-> 变更记录：1.11（2026-11-26）新增数据库查询命令 `runs` / `items`：运行记录与操作记录分页查询，支持 `--run-id` / `--since` / `--until` / `--status` / `--media-type` 过滤，统一输出 `media-scraping-query/v1` JSON；`scripts/database/repository.py` 增加可复用查询接口；查询只读，不建表、不修改日志和 `config.json`。1.10（2026-11-26）数据库层改为 SQLAlchemy Core，`migrate` 支持 SQLite / MySQL / PostgreSQL；新增 `scripts/database/`（连接、表结构、仓储、迁移）与 `scripts/database/requirements.txt`，后者是本 skill 唯一的依赖例外，仅 `migrate` 需要；Markdown 日志格式与迁移兼容性不变。1.9（2026-11-26）日志脚本改为随 skill 安装的 `scripts/scrape_log.py`，直接执行，不再从 `references/scrape-log-tool.md` 提取；参考文档只保留用法。1.8（2026-11-26）新增 `references/scrape-log-tool.md`：`init` / `add` / `finish` / `validate` 按模板生成日志，`migrate` 将 v1 md 迁移到 SQLite（生成 SQL、事务导入、行数校验、归档、可选原子更新 `config.json`）；`finished_at` 运行中允许为 `null`，空 `note` 迁移为 `NULL`。1.7（2026-11-26）新增标准 Markdown 日志模板 `references/scrape-log-template.md`（YAML frontmatter + 固定 Records 表），md→SQL 只迁移符合模板的日志；旧格式日志不自动迁移，需先归一化。1.6（2026-11-26）新增固定工作区与首次运行设置（`config.json`）、刮削日志存储（Markdown / 数据库，默认 SQLite）、md 日志迁移为 SQL、入库与不入库两种流程（`tmp/` 中转、`backup/` 硬链接备份）。规范内容以本文为准，修改规范时同步更新此处。
+> 变更记录：1.12（2026-11-30）新增本地命名配方（recipe）注册表与受控执行：`recipes/` 保存纯计划脚本，`data/recipes.db` 按发布组、媒体类型和源文件布局匹配并复用；`scripts/recipe_tool.py` 提供 `register` / `find` / `plan` / `review` / `apply` / `verify` / `promote` / `reject` / `plans`，依次完成硬链接和 staging→媒体库移动；确定性 review 与 Agent 语义 review 均通过才允许 apply，不增加人工审批步骤；recipe 不能操作文件，源文件永不被移动/复制/删除；日志 schema v1 不变。1.11（2026-11-26）新增数据库查询命令 `runs` / `items`：运行记录与操作记录分页查询，支持 `--run-id` / `--since` / `--until` / `--status` / `--media-type` 过滤，统一输出 `media-scraping-query/v1` JSON；`scripts/database/repository.py` 增加可复用查询接口；查询只读，不建表、不修改日志和 `config.json`。1.10（2026-11-26）数据库层改为 SQLAlchemy Core，`migrate` 支持 SQLite / MySQL / PostgreSQL；新增 `scripts/database/`（连接、表结构、仓储、迁移）与 `scripts/database/requirements.txt`，后者是本 skill 唯一的依赖例外，仅 `migrate` 需要；Markdown 日志格式与迁移兼容性不变。1.9（2026-11-26）日志脚本改为随 skill 安装的 `scripts/scrape_log.py`，直接执行，不再从 `references/scrape-log-tool.md` 提取；参考文档只保留用法。1.8（2026-11-26）新增 `references/scrape-log-tool.md`：`init` / `add` / `finish` / `validate` 按模板生成日志，`migrate` 将 v1 md 迁移到 SQLite（生成 SQL、事务导入、行数校验、归档、可选原子更新 `config.json`）；`finished_at` 运行中允许为 `null`，空 `note` 迁移为 `NULL`。1.7（2026-11-26）新增标准 Markdown 日志模板 `references/scrape-log-template.md`（YAML frontmatter + 固定 Records 表），md→SQL 只迁移符合模板的日志；旧格式日志不自动迁移，需先归一化。1.6（2026-11-26）新增固定工作区与首次运行设置（`config.json`）、刮削日志存储（Markdown / 数据库，默认 SQLite）、md 日志迁移为 SQL、入库与不入库两种流程（`tmp/` 中转、`backup/` 硬链接备份）。规范内容以本文为准，修改规范时同步更新此处。
 
 ---
 
@@ -508,11 +508,9 @@ Step 5
 
 从源文件名识别发布组。
 
-按第 12 节模板生成目标文件名。
-
 Step 6
 
-若仍无法唯一确定：
+若 Jellyfin/TMDB/Bangumi 仍无法唯一确定标题、年份、Season 或 Episode：
 
 加入：
 
@@ -520,7 +518,48 @@ Step 6
 Needs Manual Review
 ```
 
-不得继续。
+停止处理，不得猜测，也不得用 recipe 绕过。
+
+Step 7
+
+按第 24 节与 `references/recipe-template.md` 生成 context，并先查本地 recipe 注册表：
+
+```sh
+python -B <skill>/scripts/recipe_tool.py find \
+  --workspace "<workspace>" --context "<workspace>/data/context/<run_id>.json"
+```
+
+- `recommended`：复用该 recipe；先核对 recipe 版本和布局是否仍匹配。
+- `none`：在 `<workspace>/recipes/` 编写新 recipe，按 §24 注册后再 `find`。
+- `ambiguous`：收紧 match pattern 或由 Agent 显式核对；不得自动选第一个。
+- `invalid`：脚本被改动或缺失；重新注册，hash 不一致的脚本不得执行。
+
+recipe 只能返回命名计划，不能创建、移动、复制、删除任何文件。
+
+Step 8
+
+执行并复核计划：
+
+```sh
+python -B <skill>/scripts/recipe_tool.py plan \
+  --workspace "<workspace>" --context "<workspace>/data/context/<run_id>.json" --recipe-id <id>
+python -B <skill>/scripts/recipe_tool.py review \
+  --workspace "<workspace>" --plan-id <plan_id>
+```
+
+`plan` 不创建任何媒体文件。`review` 失败时停止，不写最终位置；若 recipe 本身有错，修正脚本后用 `register --update` 重新注册。
+
+确定性 review 通过后，Agent 还必须按 §15/§24 逐项核对源文件与目标名的语义映射。通过后：
+
+```sh
+python -B <skill>/scripts/recipe_tool.py apply \
+  --workspace "<workspace>" --plan-id <plan_id> \
+  --agent-reviewed --note "<核对说明>"
+python -B <skill>/scripts/recipe_tool.py verify \
+  --workspace "<workspace>" --plan-id <plan_id>
+```
+
+入库模式再执行 `promote`（§23.3）；不入库模式 `verify` 后结束（§23.4）。不得用 `mv`、`cp` 或手写 `os.link` 绕过 recipe 流程。
 
 ---
 
@@ -530,11 +569,11 @@ Needs Manual Review
 
 - 创建目录
 - 创建 Season
-- 重命名
-- 移动文件
-- 移动字幕
-- 移动弹幕
-- 移动图片
+- 重命名工作区或媒体库中的硬链接
+- 移动硬链接（仅工作区或媒体库中的链接）
+- 移动字幕硬链接
+- 移动弹幕硬链接
+- 移动图片硬链接
 
 禁止：
 
@@ -551,6 +590,20 @@ Needs Manual Review
 ---
 
 # 15. Validation Rules
+
+在创建分类或 staging 硬链接之前，必须通过第 24 节的 recipe review gate：
+
+✓ `find` 命中唯一 recipe，或已注册新 recipe；无 `ambiguous` / `invalid`
+
+✓ recipe 状态不是 `disabled`，脚本 SHA-256 与注册表一致
+
+✓ `plan` 的每个 source 恰好出现一次，target 数量与 context 一致
+
+✓ 确定性 `review` 通过；无路径穿越、重复目标、模板偏差、禁止内容、目标冲突、跨文件系统
+
+✓ Agent 已按第 12 节与第 24 节核对标题、年份、SxxExx、字幕/弹幕归属、发布组；核对说明已写入 `apply --note`
+
+✓ 不确定项已停止并标记 `Needs Manual Review`，没有通过 `apply` 绕过
 
 整理完成后检查：
 
@@ -574,6 +627,8 @@ Needs Manual Review
 
 ✓ 图片命名正确
 
+✓ `verify` 通过：所有 target 与源文件 `samefile`，源文件仍存在且快照未变
+
 ✓ 文件未丢失
 
 ✓ 文件数量一致
@@ -582,7 +637,7 @@ Needs Manual Review
 
 ✓ 不入库模式下 `backup/<run_id>/` 的备份硬链接已创建
 
-✓ 入库模式下 tmp 中的硬链接已移入媒体库，或剩余文件已记录
+✓ 入库模式下 `promote` 完成；冲突项保留在 staging 并记录，未覆盖
 
 若失败：
 
@@ -702,13 +757,13 @@ summary_errors: 0
 - `workspace`、`mode`、`library` 必须与本次运行使用的 `config.json` 一致。
 - `summary_*` 与 `## Summary` 均按文件条目计数，不按操作条数计数；迁移以 frontmatter 为准，两者必须一致。
 - `seq` 为正整数，从 1 开始连续递增，不得重复。
-- `action` 取值：`rename`（原地重命名）、`hardlink`（创建硬链接）、`move`（tmp 中的硬链接移入媒体库）、`backup`（创建备份硬链接）、`skip`（未修改）、`review`（需人工确认）、`error`。
+- `action` 取值：`rename`（原地重命名）、`hardlink`（创建硬链接）、`move`（tmp 中的硬链接移入媒体库）、`backup`（创建备份硬链接）、`skip`（未修改）、`review`（recipe/命名计划复核）、`error`。
 - `media_type` 取值：`movie`、`tv`、`anime`、`anime_movie`、`special`、`subtitle`、`danmaku`、`artwork`、`metadata`、`music`、`other`；无法确定时用 `other`。
 - `status` 取值：`done`、`skipped`、`needs_review`、`error`。
 - `source_path` / `target_path` 必须用反引号包裹；没有对应路径时写 `-`。路径优先记录相对工作区根目录或媒体库根目录的路径；不在两者之内时记录绝对路径。
 - `note` 为单行纯文本，空值留空；单元格内的 `|` 写成 `\|`，换行写成空格。
 - 文件中只能出现一个 `## Records` 标题；解析时只认行首的 `## Records`（前后可有空行），忽略正文或引用块中的同名文本。`## Records` 标题之后必须紧跟表头，不得插入其他内容；表格之后可以追加 `## Summary`、`## Notes` 等人类可读章节，迁移在下一个行首 `## ` 标题处停止解析。
-- 需要人工确认或出错的条目同样写入 Records，不得只输出到终端。
+- 需要复核或出错的条目同样写入 Records，不得只输出到终端。
 - 终端输出仍可使用本文开头的 `Rename: Old → New` 块；持久化日志必须使用上述固定结构。
 - 路径或备注无法满足表格语法（含反引号、换行等）时，停止并输出 `Needs Manual Review`，不得写出格式错误的日志。
 
@@ -840,9 +895,9 @@ Agent 不允许：
 
 ---
 
-# 18. Manual Review
+# 18. Stop and Report
 
-以下情况必须人工确认：
+以下情况必须停止处理并报告，记录为 `Needs Manual Review`；这是异常停止状态，不是人工审批步骤。Agent 不得自行决定，也不得用 recipe 绕过：
 
 - 多部作品同名
 - TMDB 无记录
@@ -852,10 +907,14 @@ Agent 不允许：
 - 剧场版无法匹配
 - 弹幕无法匹配唯一视频
 - 多个弹幕映射到同一目标名且内容不同
+- `find` 返回 `ambiguous` / `invalid`，或没有可接受的 recipe
+- recipe 被禁用、脚本 hash 不符，或确定性 `review` 未通过
+- Agent 语义 review 无法确认源文件真实集号、字幕/弹幕归属或标题来源
+- `apply` / `verify` / `promote` 出现目标 inode 不同、源文件变化、跨文件系统或 staging 冲突
 - 备份或入库目标已存在且 inode 不同
 - 日志迁移的归档目标已存在
 
-Agent 不允许自行决定。
+停止时不执行 `apply` 或 `promote`，不覆盖、不删除任何文件；用 `scripts/scrape_log.py` 记录 `action=review`、`status=needs_review`，`note` 写 `recipe=<key>@<sha8> plan=<id>; <原因>`。已创建的 staging 硬链接保留供审计，不得擅自清理。
 
 ---
 
@@ -1063,7 +1122,7 @@ Source and destination are on different filesystems.
 Hard links are not supported.
 ```
 
-等待人工处理或调整目录结构。
+停止处理并报告；由用户调整目录结构后重新运行，Agent 不得自行降级。
 
 入库模式下，`tmp/` 与媒体库必须位于同一文件系统；否则同样停止并输出上述 `ERROR`，不得把移动硬链接降级为复制。
 
@@ -1174,7 +1233,8 @@ Needs Manual Review
 <workspace>/
 ├── config.json
 ├── doc/                  # Markdown 日志（固定模板，见 references/）
-├── data/                 # 数据库与迁移 SQL
+├── data/                 # 数据库、迁移 SQL、运行 context 与 recipes.db
+├── recipes/              # 本地命名配方（只放 .py）
 ├── tmp/                  # 入库模式临时目录
 ├── backup/               # 不入库模式的源文件备份硬链接
 ├── Movies/
@@ -1188,8 +1248,10 @@ Needs Manual Review
 - 工作区路径记录在 `config.json` 的 `workspace` 字段，使用绝对路径。
 - 首次运行时由用户确认工作区路径，默认为 Agent 当前工作目录；确认后不得随意更换。
 - 当前目录没有 `config.json` 时，先询问工作区路径：用户指定已有工作区则读取其配置；用户确认以当前目录新建工作区时，才创建 `config.json` 并进入首次设置。不得在未确认的情况下新建工作区。
-- `doc/`、`data/`、`tmp/`、`backup/` 只存放日志、数据库和硬链接，不得混入其他文件。
-- 上述目录按需创建；目录不存在不代表配置错误。
+- `doc/`、`data/`、`tmp/`、`backup/` 只存放日志、数据库、运行 context 与硬链接，不得混入其他文件。
+- `recipes/` 只放 recipe 脚本；`data/recipes.db` 是独立于日志数据库的本地命名配方注册表，可删除重建，不影响 `doc/`、日志数据库或已入库文件。
+- 每次运行的 recipe context 写到 `data/context/<run_id>.json`，不得写进 `tmp/<run_id>/`；同一 `run_id` 的 context 不得覆盖。
+- 上述目录按需创建；目录不存在不代表配置错误。`find` / `list` 在注册表不存在时返回空，不创建 `data/`。
 - 分类目录（`Movies/` 等）只在“不入库”模式或已有工作区中使用；入库模式的工作区可以没有分类目录。
 
 ## 23.2 First-Run Setup
@@ -1306,17 +1368,20 @@ PostgreSQL 把 `type` 改为 `postgresql`，端口默认 5432，其余字段相�
 
 流程：
 
-1. 创建 `tmp/<run_id>/`。目录已存在且非空时停止，不得复用或清空。
-2. 在 `tmp/<run_id>/` 下按第 4–12 节刮削：创建分类、季、电影目录，重命名并创建硬链接。所有文件均为硬链接，源文件不动。
-3. 按第 15、22 节校验。
-4. 合并到媒体库：
+1. 按 §13 Step 1–7 生成 context（`mode: "ingest"`，`library_root` 为媒体库根目录），执行 `recipe_tool.py find`；未命中则编写并注册 recipe，`ambiguous` / `invalid` 停止。
+2. 执行 `plan` 生成计划；此时不得创建 `tmp/<run_id>/` 或任何媒体文件。
+3. 执行 `review` 确定性检查；失败停止，不写最终位置。通过后由 Agent 按 §15/§24 做语义 review，再执行 `apply --agent-reviewed --note`。
+4. `apply` 创建 `tmp/<run_id>/`（目录已存在且非空时停止，不得复用或清空），在 staging 内按 target 创建硬链接；源文件只作为链接源，不得移动。
+5. 执行 `verify`：所有 staging target 必须与源文件 `samefile`，源文件快照未变。
+6. 执行 `promote` 合并到媒体库：
    - 媒体库根目录缺少的分类目录，按第 4 节创建。
-   - 逐个把 `tmp/<run_id>/` 中的硬链接移动到媒体库对应路径。同一文件系统内移动不改变 inode。
+   - 逐个把 `tmp/<run_id>/` 中的硬链接移动到媒体库对应路径；同一文件系统内移动不改变 inode。
    - 目标已存在且与来源为同一 inode：跳过。
-   - 目标已存在但 inode 不同：不得覆盖，保留在 tmp，记为 `Needs Manual Review`。
-5. 清理：只删除 `tmp/<run_id>/` 下的空目录；仍有文件时保留并记录，不得删除。
-6. 日志记录源路径 → tmp 路径（`hardlink`）与 tmp 路径 → 媒体库路径（`move`）。
-7. 成功后，工作区中旧的分类目录不得删除或移动。
+   - 目标已存在但 inode 不同：不得覆盖，保留在 tmp，记为 `Needs Manual Review`（计划状态 `promote_partial`）。
+   - 跨文件系统：停止，不得复制；已移动项保留，计划状态 `promote_partial` / `promote_failed`。
+7. 清理：`promote` 只清理 `tmp/<run_id>/` 下的空目录；仍有文件时保留并记录，不得删除。
+8. 日志记录源路径 → staging 路径（`hardlink`）与 staging 路径 → 媒体库路径（`move`）；review 失败、冲突和跳过按 §18、§24 记录。
+9. 成功后，工作区中旧的分类目录不得删除或移动。
 
 禁止：
 
@@ -1345,10 +1410,12 @@ Hard links are required.
    - 目标已存在且为同一 inode：跳过。
    - 目标已存在但 inode 不同：不得覆盖，记为 `Needs Manual Review`。
    - 多个输入目录时，各自以其目录名在 `backup/<run_id>/` 下建子目录；子目录重名时停止并输出 `Needs Manual Review`。
-2. 在工作区根目录下按第 4–12 节分类、重命名并创建硬链接。
-3. 校验备份硬链接（第 21.2 节）。
-4. 日志记录备份硬链接（`backup`）与分类硬链接（`hardlink`）。
-5. 源文件保持原样，不得移动、复制或删除。
+2. 按 §13 Step 1–7 生成 context（`mode: "in_place"`，`library_root: null`），执行 `find` / `plan` / `review`；未命中则编写并注册 recipe，`ambiguous` / `invalid` 或 review 失败停止。
+3. Agent 语义 review 通过后执行 `apply --agent-reviewed --note`：直接在工作区分类目录按 target 创建硬链接，不使用 `tmp/` staging。目标已存在且 inode 不同时停止，不覆盖。
+4. 执行 `verify`：所有 target 必须与源文件 `samefile`，源文件快照未变。`in_place` 模式没有 `promote`。
+5. 校验备份硬链接（第 21.2 节）。
+6. 日志记录备份硬链接（`backup`）与分类硬链接（`hardlink`）；review 失败/冲突按 §18 记录。
+7. 源文件保持原样，不得移动、复制或删除。
 
 源文件、工作区分类目录、`backup/` 不在同一文件系统时停止并输出第 21.3 节的 `ERROR`，不得降级为复制。
 
@@ -1357,3 +1424,114 @@ Hard links are required.
 - 入库 / 不入库是默认设置，保存在 `config.json` 的 `ingest`。
 - 修改默认设置只影响后续运行；已经整理或入库的文件按第 22 节冻结，不自动搬运。
 - 需要修正存量时，按第 22.4 节处理。用户明确要求时，才可把工作区中已整理的硬链接移入媒体库，或反向移出；原始文件与 `backup/` 不动。
+
+---
+
+# 24. Recipe Registry & Review
+
+## 24.1 本地注册表
+
+recipe 是同一发布组、同一发布布局可复用的命名脚本。注册表只在本机使用，不同步、不联网、不执行远程代码：
+
+| 路径 | 用途 |
+| --- | --- |
+| `<workspace>/recipes/` | recipe 脚本，只放 `.py`，由 Agent 编写和维护 |
+| `<workspace>/data/recipes.db` | 本地 SQLite 注册表，`PRAGMA user_version = 1` |
+| `scripts/recipe_tool.py` | 命令行入口 |
+| `scripts/recipe/` | 实现包，仅标准库，兼容 Python 3.8+ |
+
+- 注册表与日志数据库相互独立；删除 `data/recipes.db` 只丢失 recipe 缓存，不影响日志。
+- `find` / `list` 在注册表不存在时返回空，不创建 `data/`；`register` / `plan` 等写操作才创建。
+- 数据库只保存工作区相对路径与 SHA-256；脚本必须位于 `recipes/` 内，不允许符号链接。
+- 修改脚本后必须 `register --update`；Hash 不一致的脚本不得执行。
+- 仅限本机、可信工作区；不要注册来源不明或会操作文件的脚本。
+
+命令、参数与完整示例见 [`references/recipe-tool.md`](references/recipe-tool.md)。
+
+## 24.2 纯计划契约
+
+recipe 只能把 context 转成命名计划，不得创建、移动、复制、删除任何文件：
+
+```python
+API_VERSION = 1
+
+def build_plan(context):
+    return {
+        "items": [
+            {"source_id": "s1", "target": "Anime/Show (2024)/Season 1/Show.2024.S01E01.1080p.x264_FLAC-Group.mkv"},
+        ]
+    }
+```
+
+- `API_VERSION` 必须为整数 `1`；`build_plan(context)` 恰好定义一次。
+- `items` 中每个 context source 恰好出现一次；`target` 是相对路径，用 `/` 分隔。
+- 只允许 `__future__`、`re`、`math`、`unicodedata`、`json`、`string`、`itertools`、`functools`、`collections`、`typing`、`datetime`、`decimal`、`fractions`、`textwrap`、`html`。
+- 禁止 `open`、`eval`、`exec`、`getattr`、`os`、`pathlib`、`shutil`、`subprocess`、`socket`、`urllib`、`ctypes`、dunder 属性等；注册与执行阶段都会拦截。
+- context 由 Agent 从 Jellyfin/TMDB/ffprobe 与源文件列表生成；recipe 不得从文件名猜测标题、年份或季集号。
+- context 写到 `<workspace>/data/context/<run_id>.json`；不得写进 `tmp/<run_id>/`（apply 要求 staging 为空），同一 `run_id` 不得覆盖。
+- NFO 没有固定命名规范，本版 recipe 不处理，按现有流程单独处理。
+
+recipe 模板、context 字段与布局匹配示例见 [`references/recipe-template.md`](references/recipe-template.md)。
+
+## 24.3 命令与状态
+
+```sh
+python -B <skill>/scripts/recipe_tool.py find    --workspace "<ws>" --context "<ctx>"
+python -B <skill>/scripts/recipe_tool.py plan    --workspace "<ws>" --context "<ctx>" --recipe-id <id>
+python -B <skill>/scripts/recipe_tool.py review  --workspace "<ws>" --plan-id <plan_id>
+python -B <skill>/scripts/recipe_tool.py apply   --workspace "<ws>" --plan-id <plan_id> --agent-reviewed --note "<核对说明>"
+python -B <skill>/scripts/recipe_tool.py verify  --workspace "<ws>" --plan-id <plan_id>
+python -B <skill>/scripts/recipe_tool.py promote --workspace "<ws>" --plan-id <plan_id>
+python -B <skill>/scripts/recipe_tool.py reject  --workspace "<ws>" --plan-id <plan_id> --reason "<原因>"
+```
+
+管理命令：`register`、`list`、`show`、`set-status`、`plans`。所有命令输出 JSON；失败返回 1。
+
+`find` 状态：`none`（编写新 recipe）、`recommended`（唯一匹配）、`ambiguous`（多个匹配，不得自动选择）、`invalid`（脚本缺失/被改动/路径非法）。
+
+计划状态流转：
+
+```text
+planned → review_passed → applied → verified → promoted
+review_failed / rejected / apply_failed / verify_failed / promote_partial / promote_failed
+```
+
+`apply` 必须同时带 `--agent-reviewed` 与非空 `--note`；未带标志的调用一律拒绝。`in_place` 模式到 `verify` 结束，没有 `promote`。
+
+## 24.4 Review 责任
+
+确定性 review（`review` 命令）负责：
+
+- recipe 版本、脚本 Hash、AST、context Hash 与源文件快照未变。
+- 每个 source 恰好一次；target 不重复（Windows 大小写不敏感）。
+- target 是相对 `/` 路径，根目录与 `category` 一致；无 `..`、盘符、UNC、控制字符、Windows 保留字符/设备名。
+- 剧集/电影/多版本/字幕/弹幕/图片逐字符符合第 12 节模板；标题、年份、SxxExx、分辨率、编码、发布组与 context 一致。
+- 无禁止内容/扩展名错配；目标、staging 不冲突；源、工作区、媒体库同文件系统。
+
+确定性检查不能证明源文件的真实集号或元数据正确性，因此 **Agent 必须再做语义 review**：
+
+- 每个 source 的 target 对应正确作品、季、集；SxxExx 与 Jellyfin/TMDB 一致。
+- 标题、年份来自 Jellyfin/TMDB，而不是从文件名猜测。
+- 字幕/弹幕属于对应视频，语言后缀正确；弹幕唯一对应一个视频。
+- 图片目录与固定名正确；发布组来自源文件名且未臆造。
+- 同名作品、OVA、剧场版、SP、跨季连续编号无歧义。
+
+这是 Agent review，不是人工 review；不设人工审批步骤。任何一项无法确认：不 `apply`，执行 `reject --reason` 并停止。Agent 不得用“看起来差不多”通过，也不得绕过 recipe 流程手写硬链接。
+
+## 24.5 失败处理
+
+- `plan` 失败、超时或计划结构错误：不创建文件，计划记 `review_failed`；recipe 本身有错时自动 `disabled`。
+- `review` 失败：不创建文件；recipe 结构/模板错误自动 `disabled`；目标已存在、源变化、跨盘等环境问题只计失败，不禁用。
+- `apply` 部分失败：已创建的硬链接保留，状态 `apply_failed`；不自动删除，不覆盖。
+- 本机环境导致的失败（目标已存在、跨文件系统、staging 非空）不自动禁用 recipe；修正环境后重新 `plan`。
+- `promote` 目标冲突：不覆盖，保留 staging，计划状态 `promote_partial`；仍有文件时保留 staging 目录。
+- 需要停止时按第 18 节记录：`action=review`、`status=needs_review`、`note` 写 `recipe=<key>@<sha8> plan=<id>; <原因>`。
+- recipe 的命中、版本、review、apply/verify/promote 结果与计数保存在 `recipes.db`，用 `plans` 查询；日志 schema v1 不变。
+
+## 24.6 安全边界
+
+- recipe 没有任何文件操作 API；分类/入库硬链接、目录创建、staging 与 promote 全部由 `recipe_tool.py` 执行；`backup/` 备份硬链接仍按 §23.4 由 Agent 创建。
+- AST 白名单与子进程 audit hook 用于防误操作，**不是安全沙箱**；只能在本机可信工作区使用。
+- 源文件只作为 `os.link` 的 source；任何情况下都不对源路径执行 rename/move/unlink。
+- 跨文件系统、目标冲突、源文件变化一律停止；没有 copy/move 降级。
+- 不覆盖已有目标，不删除媒体、字幕、图片、日志或 staging 中未入库的文件。
