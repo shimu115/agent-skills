@@ -5,9 +5,9 @@ description: 整理、重命名、入库媒体库文件时使用。统一 Movies
 
 # Media Scraping Specification
 
-Version: 1.13
+Version: 1.14
 
-> 变更记录：1.13（2026-12-01）收紧 recipe context 校验，避免 Agent 输入错误被误判为 recipe 错误而禁用配方：`category` 必须与 `media_type` 对应；`series.folder_name` 必须为 `标题 (年份)`（多版本电影为 `标题 (年份) - 版本`），且与 `series.year`、`units[].year` 一致；`filename_title` 必须已按 §12.2 规范化；`subtitle` 必须提供 `language`；`artwork` 的 `unit` 必须为 `null`；`collection_dir` 只允许电影分类；目录名按 Windows 段规则校验（保留字符、设备名、长度）。这些错误在 `find`/`plan` 阶段直接报 `ERROR`，不再禁用 recipe；新增 `config.json` 的 `categories` 映射，可把第 4 节分类映射到已有目录（如 `Anime`→`动漫`）。1.12（2026-11-30）新增本地命名配方（recipe）注册表与受控执行：`recipes/` 保存纯计划脚本，`data/recipes.db` 按发布组、媒体类型和源文件布局匹配并复用；`scripts/recipe_tool.py` 提供 `register` / `find` / `plan` / `review` / `apply` / `verify` / `promote` / `reject` / `plans`，依次完成硬链接和 staging→媒体库移动；确定性 review 与 Agent 语义 review 均通过才允许 apply，不增加人工审批步骤；recipe 不能操作文件，源文件永不被移动/复制/删除；日志 schema v1 不变。1.11（2026-11-26）新增数据库查询命令 `runs` / `items`：运行记录与操作记录分页查询，支持 `--run-id` / `--since` / `--until` / `--status` / `--media-type` 过滤，统一输出 `media-scraping-query/v1` JSON；`scripts/database/repository.py` 增加可复用查询接口；查询只读，不建表、不修改日志和 `config.json`。1.10（2026-11-26）数据库层改为 SQLAlchemy Core，`migrate` 支持 SQLite / MySQL / PostgreSQL；新增 `scripts/database/`（连接、表结构、仓储、迁移）与 `scripts/database/requirements.txt`，后者是本 skill 唯一的依赖例外，仅 `migrate` 需要；Markdown 日志格式与迁移兼容性不变。1.9（2026-11-26）日志脚本改为随 skill 安装的 `scripts/scrape_log.py`，直接执行，不再从 `references/scrape-log-tool.md` 提取；参考文档只保留用法。1.8（2026-11-26）新增 `references/scrape-log-tool.md`：`init` / `add` / `finish` / `validate` 按模板生成日志，`migrate` 将 v1 md 迁移到 SQLite（生成 SQL、事务导入、行数校验、归档、可选原子更新 `config.json`）；`finished_at` 运行中允许为 `null`，空 `note` 迁移为 `NULL`。1.7（2026-11-26）新增标准 Markdown 日志模板 `references/scrape-log-template.md`（YAML frontmatter + 固定 Records 表），md→SQL 只迁移符合模板的日志；旧格式日志不自动迁移，需先归一化。1.6（2026-11-26）新增固定工作区与首次运行设置（`config.json`）、刮削日志存储（Markdown / 数据库，默认 SQLite）、md 日志迁移为 SQL、入库与不入库两种流程（`tmp/` 中转、`backup/` 硬链接备份）。规范内容以本文为准，修改规范时同步更新此处。
+> 变更记录：1.14（2026-12-01）日志库升级到 schema v2：新增 `scrape_series` / `scrape_artifacts` 记录每集视频、字幕、弹幕、图片的当前状态与所用 recipe；`scrape_items` 增加剧集/角色/语言/plan/recipe 列；`recipe_tool.py` 在 `verify`/`promote` 成功后自动写日志；新增 `scrape_log.py coverage` 与 `recipe_tool.py prune`（源文件缺失时清理媒体库硬链接，带阈值保护）；`data/recipes.db` 不变，旧 v1 日志库原地升级。1.13（2026-12-01）收紧 recipe context 校验，避免 Agent 输入错误被误判为 recipe 错误而禁用配方：`category` 必须与 `media_type` 对应；`series.folder_name` 必须为 `标题 (年份)`（多版本电影为 `标题 (年份) - 版本`），且与 `series.year`、`units[].year` 一致；`filename_title` 必须已按 §12.2 规范化；`subtitle` 必须提供 `language`；`artwork` 的 `unit` 必须为 `null`；`collection_dir` 只允许电影分类；目录名按 Windows 段规则校验（保留字符、设备名、长度）。这些错误在 `find`/`plan` 阶段直接报 `ERROR`，不再禁用 recipe；新增 `config.json` 的 `categories` 映射，可把第 4 节分类映射到已有目录（如 `Anime`→`动漫`）。1.12（2026-11-30）新增本地命名配方（recipe）注册表与受控执行：`recipes/` 保存纯计划脚本，`data/recipes.db` 按发布组、媒体类型和源文件布局匹配并复用；`scripts/recipe_tool.py` 提供 `register` / `find` / `plan` / `review` / `apply` / `verify` / `promote` / `reject` / `plans`，依次完成硬链接和 staging→媒体库移动；确定性 review 与 Agent 语义 review 均通过才允许 apply，不增加人工审批步骤；recipe 不能操作文件，源文件永不被移动/复制/删除；日志 schema v1 不变。1.11（2026-11-26）新增数据库查询命令 `runs` / `items`：运行记录与操作记录分页查询，支持 `--run-id` / `--since` / `--until` / `--status` / `--media-type` 过滤，统一输出 `media-scraping-query/v1` JSON；`scripts/database/repository.py` 增加可复用查询接口；查询只读，不建表、不修改日志和 `config.json`。1.10（2026-11-26）数据库层改为 SQLAlchemy Core，`migrate` 支持 SQLite / MySQL / PostgreSQL；新增 `scripts/database/`（连接、表结构、仓储、迁移）与 `scripts/database/requirements.txt`，后者是本 skill 唯一的依赖例外，仅 `migrate` 需要；Markdown 日志格式与迁移兼容性不变。1.9（2026-11-26）日志脚本改为随 skill 安装的 `scripts/scrape_log.py`，直接执行，不再从 `references/scrape-log-tool.md` 提取；参考文档只保留用法。1.8（2026-11-26）新增 `references/scrape-log-tool.md`：`init` / `add` / `finish` / `validate` 按模板生成日志，`migrate` 将 v1 md 迁移到 SQLite（生成 SQL、事务导入、行数校验、归档、可选原子更新 `config.json`）；`finished_at` 运行中允许为 `null`，空 `note` 迁移为 `NULL`。1.7（2026-11-26）新增标准 Markdown 日志模板 `references/scrape-log-template.md`（YAML frontmatter + 固定 Records 表），md→SQL 只迁移符合模板的日志；旧格式日志不自动迁移，需先归一化。1.6（2026-11-26）新增固定工作区与首次运行设置（`config.json`）、刮削日志存储（Markdown / 数据库，默认 SQLite）、md 日志迁移为 SQL、入库与不入库两种流程（`tmp/` 中转、`backup/` 硬链接备份）。规范内容以本文为准，修改规范时同步更新此处。
 
 ---
 
@@ -814,6 +814,70 @@ CREATE INDEX IF NOT EXISTS idx_scrape_items_run_id ON scrape_items(run_id);
 - 写入使用事务；失败时回滚记录并输出 `ERROR`，不得只写入部分记录。建表在导入事务之前执行，失败时表可能保留（MySQL DDL 自动提交，SQLite / PostgreSQL 也不保证回滚 DDL），但不会留下部分记录。
 - 正常运行时不得删除或重建已有表。
 - 迁移或手工执行用的 SQL 文件存放在 `data/migrations/`。
+
+### 16.3.1 Schema v2：剧集状态
+
+v2 在 v1 之上追加两张状态表和若干可空列；`PRAGMA user_version = 2`。
+
+```sql
+CREATE TABLE IF NOT EXISTS scrape_series (
+    series_key       TEXT PRIMARY KEY,          -- tmdb:100049
+    title            TEXT NOT NULL,
+    original_title   TEXT,
+    year             INTEGER,
+    media_type       TEXT NOT NULL,
+    category         TEXT NOT NULL,             -- 逻辑分类 Anime
+    library_dir      TEXT NOT NULL,             -- 相对媒体库
+    source_root      TEXT,
+    release_group    TEXT,
+    active_recipe_id INTEGER,
+    airing_status    TEXT NOT NULL DEFAULT 'airing',
+    last_checked_at  TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scrape_artifacts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    series_key      TEXT NOT NULL,
+    season          INTEGER NOT NULL DEFAULT 0,  -- 0 = 电影/系列级
+    episode         INTEGER NOT NULL DEFAULT 0,  -- 0 = 电影/系列级
+    role            TEXT NOT NULL,               -- video/subtitle/danmaku/artwork
+    language        TEXT NOT NULL DEFAULT '',    -- 空串，避免 UNIQUE 对 NULL 失效
+    variant         TEXT NOT NULL DEFAULT '',    -- IMAX / poster.jpg
+    status          TEXT NOT NULL,               -- linked/verified/failed
+    source_path     TEXT,
+    target_path     TEXT,                        -- 相对媒体库
+    source_label    TEXT,                        -- 源集号：'23'、'11.5'
+    size            INTEGER,
+    ino             INTEGER,
+    dev             INTEGER,
+    recipe_id       INTEGER,
+    recipe_key      TEXT,
+    recipe_version  INTEGER,
+    script_sha256   TEXT,
+    run_id          TEXT,
+    updated_at      TEXT NOT NULL,
+    UNIQUE (series_key, season, episode, role, language, variant),
+    FOREIGN KEY (series_key) REFERENCES scrape_series(series_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scrape_artifacts_series_ep
+    ON scrape_artifacts(series_key, season, episode);
+CREATE INDEX IF NOT EXISTS idx_scrape_artifacts_status
+    ON scrape_artifacts(status);
+```
+
+`scrape_runs` 追加 `summary_removed`；`scrape_items` 追加可空列 `series_key`、`season`、`episode`、`role`、`language`、`variant`、`plan_id`、`recipe_id`、`recipe_key`、`recipe_version`、`script_sha256`、`artifact_id`。旧行保持 NULL。
+
+规则：
+
+- `scrape_artifacts` 只保存**当前状态**，不保存历史；换源时删除旧行并插入新行，旧路径留在 `scrape_items`。
+- 不创建 `missing` 行；只记录已经 link/verify 的产物。判断「下一集」靠 artifacts 与源目录扫描对比。
+- `season=0, episode=0` 为电影和系列级产物的哨兵；`variant` 区分多版本电影与图片名。
+- `verify`（in_place）或 `promote`（ingest）成功后，由 `recipe_tool.py` 自动写入 run/artifacts/items，包括所用 recipe 的 key、版本与脚本 SHA-256；`scrape_items` 中 subtitle 的 `media_type` 为 `subtitle`。
+- 查询覆盖：`scripts/scrape_log.py coverage [--series ...] [--airing-only]`。
+- 源文件消失后的清理：`scripts/recipe_tool.py prune --series ...`（显式执行，不自动运行）；默认缺失 ≥3 个且比例 >20% 时停止，需 `--force` 越过；只删除媒体库硬链接与 artifact 行，源文件不动。
 
 ## 16.4 Switching Log Storage
 

@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 LOG_SCHEMA = "media-scraping-log/v1"
 QUERY_SCHEMA = "media-scraping-query/v1"
+COVERAGE_SCHEMA = "media-scraping-coverage/v1"
 DEFAULT_QUERY_LIMIT = 50
 MAX_QUERY_LIMIT = 500
 RUN_ID_RE = re.compile(r"^\d{8}-\d{6}$")
@@ -1069,6 +1070,84 @@ def cmd_items(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_coverage(args: argparse.Namespace) -> int:
+    engine, repository, db_errors = _open_query_database(args)
+    try:
+        with engine.connect() as connection:
+            repo = repository.Repository(connection)
+            series_rows = repo.list_series(
+                series_key=args.series, airing_only=args.airing_only
+            )
+            result = []
+            for series in series_rows:
+                artifacts = repo.list_artifacts(series_key=series["series_key"])
+                episodes: Dict[Any, Dict[str, Any]] = {}
+                for artifact in artifacts:
+                    key = (artifact["season"], artifact["episode"])
+                    entry = episodes.setdefault(
+                        key,
+                        {
+                            "season": artifact["season"],
+                            "episode": artifact["episode"],
+                            "video": None,
+                            "subtitles": [],
+                            "other": [],
+                        },
+                    )
+                    role = artifact["role"]
+                    if role == "video":
+                        entry["video"] = artifact["status"]
+                    elif role == "subtitle":
+                        entry["subtitles"].append(
+                            {
+                                "language": artifact["language"],
+                                "status": artifact["status"],
+                            }
+                        )
+                    else:
+                        entry["other"].append(
+                            {
+                                "role": role,
+                                "language": artifact["language"],
+                                "variant": artifact["variant"],
+                                "status": artifact["status"],
+                            }
+                        )
+                ordered = [episodes[key] for key in sorted(episodes)]
+                result.append(
+                    {
+                        "series_key": series["series_key"],
+                        "title": series["title"],
+                        "year": series["year"],
+                        "media_type": series["media_type"],
+                        "library_dir": series["library_dir"],
+                        "release_group": series["release_group"],
+                        "airing_status": series["airing_status"],
+                        "last_checked_at": series["last_checked_at"],
+                        "episode_count": len(ordered),
+                        "episodes": ordered,
+                    }
+                )
+    except db_errors as exc:
+        raise ToolError(str(exc))
+    finally:
+        engine.dispose()
+
+    _print_json(
+        {
+            "schema": COVERAGE_SCHEMA,
+            "resource": "coverage",
+            "count": len(result),
+            "filters": {
+                "series": args.series,
+                "airing_only": bool(args.airing_only),
+            },
+            "series": result,
+        }
+    )
+    return 0
+
+
 def non_negative_int(value: str) -> int:
     try:
         number = int(value)
@@ -1195,6 +1274,32 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     runs_parser.set_defaults(func=cmd_runs)
+
+    coverage_parser = subparsers.add_parser(
+        "coverage",
+        help="show per-episode artifact coverage",
+        description=(
+            "Show which video/subtitle artifacts are recorded for each "
+            "episode of a tracked series."
+        ),
+    )
+    coverage_parser.add_argument("--series", help="exact series_key filter")
+    coverage_parser.add_argument(
+        "--airing-only",
+        action="store_true",
+        help="only series whose airing_status is 'airing'",
+    )
+    coverage_parser.add_argument(
+        "--db", help="SQLite database path (default: data/scraping-logs.db)"
+    )
+    coverage_parser.add_argument(
+        "--config",
+        help=(
+            "read database settings from config.json; required for "
+            "MySQL/PostgreSQL"
+        ),
+    )
+    coverage_parser.set_defaults(func=cmd_coverage)
 
     items_parser = subparsers.add_parser(
         "items",

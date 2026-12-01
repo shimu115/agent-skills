@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Connection
 
 from . import models
@@ -162,6 +162,114 @@ class Repository:
             self.connection.execute(
                 models.scrape_items.insert(), [dict(row) for row in rows]
             )
+
+    # --- schema v2: series / artifacts -------------------------------------
+
+    def get_series(self, series_key: str) -> Optional[Dict[str, Any]]:
+        stmt = select(models.scrape_series).where(
+            models.scrape_series.c.series_key == series_key
+        )
+        row = self.connection.execute(stmt).first()
+        return dict(row._mapping) if row is not None else None
+
+    def list_series(
+        self, *, series_key: Optional[str] = None, airing_only: bool = False
+    ) -> List[Dict[str, Any]]:
+        stmt = select(models.scrape_series)
+        if series_key is not None:
+            stmt = stmt.where(models.scrape_series.c.series_key == series_key)
+        if airing_only:
+            stmt = stmt.where(models.scrape_series.c.airing_status == "airing")
+        stmt = stmt.order_by(models.scrape_series.c.series_key)
+        return [dict(row._mapping) for row in self.connection.execute(stmt)]
+
+    def upsert_series(self, row: Mapping[str, Any]) -> None:
+        existing = self.get_series(str(row["series_key"]))
+        if existing is None:
+            self.connection.execute(models.scrape_series.insert().values(**dict(row)))
+        else:
+            self.connection.execute(
+                models.scrape_series.update()
+                .where(models.scrape_series.c.series_key == row["series_key"])
+                .values(**dict(row))
+            )
+
+    def list_artifacts(
+        self,
+        *,
+        series_key: Optional[str] = None,
+        statuses: Optional[Sequence[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        stmt = select(models.scrape_artifacts)
+        if series_key is not None:
+            stmt = stmt.where(models.scrape_artifacts.c.series_key == series_key)
+        if statuses:
+            stmt = stmt.where(models.scrape_artifacts.c.status.in_(list(statuses)))
+        stmt = stmt.order_by(
+            models.scrape_artifacts.c.series_key,
+            models.scrape_artifacts.c.season,
+            models.scrape_artifacts.c.episode,
+            models.scrape_artifacts.c.role,
+            models.scrape_artifacts.c.language,
+        )
+        return [dict(row._mapping) for row in self.connection.execute(stmt)]
+
+    def get_artifact(
+        self,
+        series_key: str,
+        season: int,
+        episode: int,
+        role: str,
+        language: str = "",
+        variant: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        stmt = select(models.scrape_artifacts).where(
+            models.scrape_artifacts.c.series_key == series_key,
+            models.scrape_artifacts.c.season == season,
+            models.scrape_artifacts.c.episode == episode,
+            models.scrape_artifacts.c.role == role,
+            models.scrape_artifacts.c.language == language,
+            models.scrape_artifacts.c.variant == variant,
+        )
+        row = self.connection.execute(stmt).first()
+        return dict(row._mapping) if row is not None else None
+
+    def upsert_artifact(self, row: Mapping[str, Any]) -> None:
+        existing = self.get_artifact(
+            str(row["series_key"]),
+            int(row["season"]),
+            int(row["episode"]),
+            str(row["role"]),
+            str(row.get("language") or ""),
+            str(row.get("variant") or ""),
+        )
+        if existing is None:
+            self.connection.execute(
+                models.scrape_artifacts.insert().values(**dict(row))
+            )
+        else:
+            self.connection.execute(
+                models.scrape_artifacts.update()
+                .where(models.scrape_artifacts.c.id == existing["id"])
+                .values(**dict(row))
+            )
+
+    def delete_artifact(self, artifact_id: int) -> None:
+        self.connection.execute(
+            delete(models.scrape_artifacts).where(
+                models.scrape_artifacts.c.id == artifact_id
+            )
+        )
+
+    def insert_item(self, row: Mapping[str, Any]) -> None:
+        self.connection.execute(models.scrape_items.insert().values(**dict(row)))
+
+    def next_item_seq(self, run_id: str) -> int:
+        stmt = select(func.max(models.scrape_items.c.seq)).where(
+            models.scrape_items.c.run_id == run_id
+        )
+        value = self.connection.execute(stmt).scalar_one()
+        return int(value or 0) + 1
 
     def count_runs(self, run_id: str) -> int:
         stmt = (

@@ -158,6 +158,30 @@ python -B .../recipe_tool.py promote --workspace "/path/to/work" --plan-id <plan
 - 目标已存在但 inode 不同：不覆盖，保留 staging，计划记 `promote_partial`。
 - 只清理空目录，不删除任何文件；仍有 staging 文件时保留并记录。
 
+### prune
+
+```sh
+python -B .../recipe_tool.py prune --workspace "<ws>" --series tmdb:100049 [--threshold 0.2] [--min-missing 3] [--dry-run] [--force]
+python -B .../recipe_tool.py prune --workspace "<ws>" --all-airing
+```
+
+- 只处理 `scrape_series.source_root` 存在且可读的剧；`source_root` 缺失、或目标不是媒体库内路径时停止并报错。
+- 对每个 `source_path` 已不存在的 artifact：`unlink(target_path)`、删除 artifact 行、写 `scrape_items`（`action=unlink`、`status=done`、`note="source missing"`）。
+- 默认保护：缺失数 ≥ `--min-missing`（默认 3）且比例 > `--threshold`（默认 0.2）时整部剧跳过并报 `needs_review`；`--force` 越过。用于防止挂载点掉线时误删。
+- `--dry-run` 只报告不修改；源文件永不删除。
+- 必须显式执行，不自动运行；适合由定时任务在每次刮削前调用。
+
+### 自动写日志
+
+`verify`（`in_place`）或 `promote`（`ingest`）成功后，如果工作区存在 `config.json`，`recipe_tool.py` 会自动写日志库：
+
+- `scrape_runs`：本次 run（mode、library、summary）；
+- `scrape_series` / `scrape_artifacts`：当前剧集与每集产物状态、所用 recipe/版本/SHA-256；
+- `scrape_items`：`hardlink` / `move` / `skip` 事件，subtitle 的 `media_type=subtitle`。
+
+日志写失败时命令返回 1，文件操作结果保留在 `manifest` 中，不会回滚已完成的硬链接。
+
+### reject / plans
 ### reject / plans
 
 ```sh

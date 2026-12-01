@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import time
 
 sys.dont_write_bytecode = True
 
@@ -304,20 +306,247 @@ def cmd_apply(args):
     return 0 if manifest.get("status") == "applied" else 1
 
 
+def _artifact_identity(context, source):
+    unit = None
+    if source.get("unit") is not None:
+        unit = context["units"][source["unit"]]
+    episodic = context["media_type"] in ("tv", "anime", "special")
+    role = source["role"]
+    if role == "artwork":
+        season = episode = 0
+        variant = source.get("artwork_kind") or ""
+    elif episodic and unit is not None:
+        season, episode = unit["season"], unit["episode"]
+        variant = ""
+    else:
+        season = episode = 0
+        variant = (unit or {}).get("version") or ""
+    language = source.get("language") or ""
+    label = None
+    match = re.search(r"\[(\d+(?:\.\d+)?)\]", source.get("name") or "")
+    if match:
+        label = match.group(1)
+    return {
+        "season": int(season),
+        "episode": int(episode),
+        "role": role,
+        "language": language,
+        "variant": variant,
+        "source_label": label,
+    }
+
+
+def _logging_available(workspace):
+    return os.path.isfile(os.path.join(workspace, "config.json"))
+
+
+def _record_plan(workspace, plan_row, context, items):
+    """Write the v2 run/artifact/event rows after verify or promote succeeds.
+
+    ``items`` are the successful manifest entries.  In ingest mode each entry
+    becomes a staging hardlink event plus a move event; in_place becomes one
+    hardlink event.  Artifact state always points at the final library path.
+    """
+    config = _workspace_config(workspace)
+    try:
+        from database import connection, models
+        from database.repository import Repository
+    except ImportError as exc:
+        raise RecipeError("logging requires the database dependencies: %s" % exc)
+
+    engine, _settings = connection.build_engine(config)
+    connection.create_schema(engine)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    run_id = context["run_id"]
+    library_root = context.get("library_root") or workspace
+    sources = {source["id"]: source for source in context["sources"]}
+    series_key = context.get("series_key")
+    recipe = {
+        "id": plan_row.get("recipe_id"),
+        "recipe_key": plan_row.get("recipe_key"),
+        "version": plan_row.get("recipe_version"),
+        "script_sha256": plan_row.get("script_sha256"),
+    }
+    recipe_fields = {
+        "plan_id": plan_row.get("plan_id"),
+        "recipe_id": recipe.get("id"),
+        "recipe_key": recipe.get("recipe_key"),
+        "recipe_version": recipe.get("version"),
+        "script_sha256": recipe.get("script_sha256"),
+    }
+    library_dir = context["category"]
+    if context["series"].get("collection_dir"):
+        library_dir += "/" + context["series"]["collection_dir"]
+    library_dir += "/" + context["series"]["folder_name"]
+    mode = context["mode"]
+    added = 0
+    skipped = 0
+    errors = 0
+
+    try:
+        with engine.begin() as conn:
+            repo = Repository(conn)
+            if series_key:
+                existing = repo.get_series(series_key)
+                repo.upsert_series({
+                    "series_key": series_key,
+                    "title": context["series"]["folder_name"],
+                    "original_title": None,
+                    "year": context["series"].get("year"),
+                    "media_type": context["media_type"],
+                    "category": context["category"],
+                    "library_dir": library_dir,
+                    "source_root": None,
+                    "release_group": context.get("release_group") or "",
+                    "active_recipe_id": recipe.get("id"),
+                    "airing_status": (existing or {}).get("airing_status") or "airing",
+                    "last_checked_at": now,
+                    "created_at": (existing or {}).get("created_at") or now,
+                    "updated_at": now,
+                })
+            if not repo.run_exists(run_id):
+                started = "%s-%s-%s %s:%s:%s" % (
+                    run_id[0:4], run_id[4:6], run_id[6:8],
+                    run_id[9:11], run_id[11:13], run_id[13:15],
+                )
+                repo.insert_run({
+                    "run_id": run_id,
+                    "started_at": started,
+                    "finished_at": now,
+                    "workspace": workspace,
+                    "mode": mode,
+                    "library_path": context.get("library_root") if mode == "ingest" else None,
+                    "summary_added": 0,
+                    "summary_skipped": 0,
+                    "summary_needs_review": 0,
+                    "summary_errors": 0,
+                    "summary_removed": 0,
+                })
+            seq = repo.next_item_seq(run_id)
+            for entry in items:
+                status = entry.get("status")
+                source = sources.get(entry.get("source_id"))
+                if source is None or status not in ("ok", "moved", "skipped"):
+                    errors += 1
+                    continue
+                already_present = status == "skipped"
+                identity = _artifact_identity(context, source)
+                target_rel = entry["target"]
+                final_abs = entry.get("target_path") or os.path.join(library_root, target_rel)
+                try:
+                    info = os.lstat(final_abs)
+                    size = int(info.st_size)
+                    ino = int(getattr(info, "st_ino", 0) or 0)
+                    dev = int(getattr(info, "st_dev", 0) or 0)
+                except OSError:
+                    size = ino = dev = None
+                artifact_id = None
+                if series_key:
+                    artifact_row = {
+                        "series_key": series_key,
+                        "season": identity["season"],
+                        "episode": identity["episode"],
+                        "role": identity["role"],
+                        "language": identity["language"],
+                        "variant": identity["variant"],
+                        "status": "verified",
+                        "source_path": source["path"],
+                        "target_path": target_rel,
+                        "source_label": identity["source_label"],
+                        "size": size,
+                        "ino": ino,
+                        "dev": dev,
+                        "recipe_id": recipe.get("id"),
+                        "recipe_key": recipe.get("recipe_key"),
+                        "recipe_version": recipe.get("version"),
+                        "script_sha256": recipe.get("script_sha256"),
+                        "run_id": run_id,
+                        "updated_at": now,
+                    }
+                    repo.upsert_artifact(artifact_row)
+                    stored = repo.get_artifact(
+                        series_key, identity["season"], identity["episode"],
+                        identity["role"], identity["language"], identity["variant"],
+                    )
+                    artifact_id = stored["id"] if stored else None
+                events = []
+                if already_present:
+                    events.append(("skip", source["path"], target_rel))
+                elif mode == "ingest":
+                    staging_rel = "tmp/%s/%s" % (run_id, target_rel)
+                    events.append(("hardlink", source["path"], staging_rel))
+                    events.append(("move", staging_rel, target_rel))
+                else:
+                    events.append(("hardlink", source["path"], target_rel))
+                for action, src_path, tgt_path in events:
+                    media_type = {
+                        "subtitle": "subtitle",
+                        "danmaku": "danmaku",
+                        "artwork": "artwork",
+                    }.get(identity["role"], context["media_type"])
+                    repo.insert_item({
+                        "run_id": run_id,
+                        "seq": seq,
+                        "action": action,
+                        "media_type": media_type,
+                        "series_key": series_key,
+                        "season": identity["season"],
+                        "episode": identity["episode"],
+                        "role": identity["role"],
+                        "language": identity["language"],
+                        "variant": identity["variant"],
+                        "source_path": src_path,
+                        "target_path": tgt_path,
+                        "status": "done",
+                        "note": entry.get("error") or None,
+                        **recipe_fields,
+                        "artifact_id": artifact_id,
+                        "created_at": now,
+                    })
+                    seq += 1
+                if already_present:
+                    skipped += 1
+                else:
+                    added += 1
+            conn.execute(
+                models.scrape_runs.update()
+                .where(models.scrape_runs.c.run_id == run_id)
+                .values(
+                    finished_at=now,
+                    summary_added=models.scrape_runs.c.summary_added + added,
+                    summary_skipped=models.scrape_runs.c.summary_skipped + skipped,
+                    summary_errors=models.scrape_runs.c.summary_errors + errors,
+                )
+            )
+    finally:
+        engine.dispose()
+
+
 def cmd_verify(args):
     workspace = _resolve_workspace(args)
     conn = _require_db(workspace)
     plan_row = get_plan(conn, args.plan_id)
     manifest = verify_recorded_plan(conn, plan_row, workspace)
-    _print_json(
-        {
-            "schema": VERIFY_SCHEMA,
-            "action": "verify",
-            "plan_id": plan_row["plan_id"],
-            "manifest": manifest,
-        }
-    )
-    return 0 if manifest.get("status") == "verified" else 1
+    payload = {
+        "schema": VERIFY_SCHEMA,
+        "action": "verify",
+        "plan_id": plan_row["plan_id"],
+        "manifest": manifest,
+    }
+    log_ok = True
+    if (
+        manifest.get("status") == "verified"
+        and plan_row["context"].get("mode") == "in_place"
+        and _logging_available(workspace)
+    ):
+        try:
+            _record_plan(workspace, plan_row, plan_row["context"], manifest["items"])
+            payload["log"] = {"status": "written"}
+        except Exception as exc:  # logging must not hide a partial failure
+            payload["log"] = {"status": "failed", "error": str(exc)}
+            log_ok = False
+    _print_json(payload)
+    return 0 if manifest.get("status") == "verified" and log_ok else 1
 
 
 def cmd_promote(args):
@@ -325,15 +554,26 @@ def cmd_promote(args):
     conn = _require_db(workspace)
     plan_row = get_plan(conn, args.plan_id)
     manifest = promote_recorded_plan(conn, plan_row, workspace)
-    _print_json(
-        {
-            "schema": PROMOTE_SCHEMA,
-            "action": "promote",
-            "plan_id": plan_row["plan_id"],
-            "manifest": manifest,
-        }
-    )
-    return 0 if manifest.get("status") == "promoted" else 1
+    payload = {
+        "schema": PROMOTE_SCHEMA,
+        "action": "promote",
+        "plan_id": plan_row["plan_id"],
+        "manifest": manifest,
+    }
+    log_ok = True
+    if (
+        manifest.get("status") in ("promoted", "promote_partial")
+        and plan_row["context"].get("mode") == "ingest"
+        and _logging_available(workspace)
+    ):
+        try:
+            _record_plan(workspace, plan_row, plan_row["context"], manifest["items"])
+            payload["log"] = {"status": "written"}
+        except Exception as exc:
+            payload["log"] = {"status": "failed", "error": str(exc)}
+            log_ok = False
+    _print_json(payload)
+    return 0 if manifest.get("status") == "promoted" and log_ok else 1
 
 
 def cmd_reject(args):
@@ -401,6 +641,208 @@ def cmd_plans(args):
         }
     )
     return 0
+
+
+PRUNE_SCHEMA = "media-scraping-prune/v1"
+
+
+def _workspace_config(workspace, config_path=None):
+    path = config_path or os.path.join(workspace, "config.json")
+    if not os.path.isfile(path):
+        raise RecipeError(
+            "workspace config.json is required for prune: %s" % path
+        )
+    return _read_config(path)
+
+
+def _safe_target(base, target):
+    path = os.path.realpath(os.path.join(base, target))
+    root = os.path.realpath(base)
+    try:
+        if os.path.commonpath([path, root]) != root:
+            return None, "target escapes the media library: %s" % target
+    except (OSError, ValueError):
+        return None, "invalid target: %s" % target
+    if os.path.isabs(target) or target.startswith("../") or "/../" in target:
+        return None, "target must be a relative path inside the media library: %s" % target
+    return path, ""
+
+
+def cmd_prune(args):
+    if args.series is None and not args.all_airing:
+        raise RecipeError("prune requires --series or --all-airing")
+    if args.threshold < 0 or args.threshold > 1:
+        raise RecipeError("--threshold must be between 0 and 1")
+    if args.min_missing < 1:
+        raise RecipeError("--min-missing must be >= 1")
+    workspace = _resolve_workspace(args)
+    config = _workspace_config(workspace, args.config)
+    library = config.get("jellyfin_library")
+    if not library:
+        raise RecipeError("config.jellyfin_library is required for prune")
+    library = os.path.realpath(os.path.abspath(os.path.expanduser(str(library))))
+    if not os.path.isdir(library):
+        raise RecipeError("media library does not exist: %s" % library)
+
+    try:
+        from database import connection, models
+        from database.repository import Repository
+    except ImportError as exc:
+        raise RecipeError(
+            "prune requires the log database dependencies: %s" % exc
+        )
+
+    engine, _settings = connection.build_engine(config)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    run_id = args.run_id or time.strftime("%Y%m%d-%H%M%S")
+    report = {
+        "schema": PRUNE_SCHEMA,
+        "action": "prune",
+        "dry_run": bool(args.dry_run),
+        "run_id": run_id,
+        "library": library,
+        "threshold": args.threshold,
+        "series": [],
+        "errors": [],
+    }
+    removed_total = 0
+    try:
+        if not args.dry_run:
+            connection.create_schema(engine)
+        with engine.begin() as conn:
+            repo = Repository(conn)
+            series_rows = repo.list_series(
+                series_key=args.series, airing_only=bool(args.all_airing)
+            )
+            if not series_rows:
+                raise RecipeError("no tracked series matches the prune filter")
+            if not args.dry_run:
+                repo.insert_run({
+                    "run_id": run_id,
+                    "started_at": now,
+                    "finished_at": now,
+                    "workspace": workspace,
+                    "mode": "prune",
+                    "library_path": library,
+                    "summary_added": 0,
+                    "summary_skipped": 0,
+                    "summary_needs_review": 0,
+                    "summary_errors": 0,
+                    "summary_removed": 0,
+                })
+            seq = 1
+            for series in series_rows:
+                entry = {
+                    "series_key": series["series_key"],
+                    "scanned": 0,
+                    "missing": 0,
+                    "removed": 0,
+                    "skipped": 0,
+                    "status": "ok",
+                    "error": None,
+                }
+                report["series"].append(entry)
+                source_root = series.get("source_root")
+                if not source_root or not os.path.isdir(source_root):
+                    entry["status"] = "error"
+                    entry["error"] = "source_root is missing or not a directory: %s" % source_root
+                    report["errors"].append(entry["error"])
+                    continue
+                artifacts = repo.list_artifacts(series_key=series["series_key"])
+                entry["scanned"] = len(artifacts)
+                if not artifacts:
+                    continue
+                missing = [
+                    artifact for artifact in artifacts
+                    if artifact.get("source_path")
+                    and not os.path.lexists(artifact["source_path"])
+                ]
+                entry["missing"] = len(missing)
+                ratio = float(len(missing)) / float(len(artifacts))
+                if (
+                    missing
+                    and len(missing) >= args.min_missing
+                    and ratio > args.threshold
+                    and not args.force
+                ):
+                    entry["status"] = "needs_review"
+                    entry["error"] = (
+                        "source missing %d artifacts (%.0f%%) reaches the guard "
+                        "(%d artifacts, %.0f%%); rerun with --force after checking "
+                        "the mount"
+                        % (
+                            len(missing),
+                            ratio * 100,
+                            args.min_missing,
+                            args.threshold * 100,
+                        )
+                    )
+                    report["errors"].append(entry["error"])
+                    continue
+                for artifact in missing:
+                    target_rel = artifact.get("target_path")
+                    if not target_rel:
+                        entry["skipped"] += 1
+                        continue
+                    target_abs, error = _safe_target(library, target_rel)
+                    if error:
+                        entry["status"] = "error"
+                        entry["error"] = error
+                        report["errors"].append(error)
+                        continue
+                    if args.dry_run:
+                        entry["removed"] += 1
+                        removed_total += 1
+                        continue
+                    if os.path.lexists(target_abs):
+                        info = os.lstat(target_abs)
+                        if os.path.isdir(target_abs) and not os.path.islink(target_abs):
+                            entry["status"] = "error"
+                            entry["error"] = "target is a directory: %s" % target_abs
+                            report["errors"].append(entry["error"])
+                            continue
+                        os.unlink(target_abs)
+                    repo.delete_artifact(int(artifact["id"]))
+                    repo.insert_item({
+                        "run_id": run_id,
+                        "seq": seq,
+                        "action": "unlink",
+                        "media_type": series["media_type"],
+                        "series_key": series["series_key"],
+                        "season": artifact["season"],
+                        "episode": artifact["episode"],
+                        "role": artifact["role"],
+                        "language": artifact["language"],
+                        "variant": artifact["variant"],
+                        "source_path": artifact["source_path"],
+                        "target_path": target_rel,
+                        "status": "done",
+                        "note": "source missing",
+                        "plan_id": None,
+                        "recipe_id": artifact.get("recipe_id"),
+                        "recipe_key": artifact.get("recipe_key"),
+                        "recipe_version": artifact.get("recipe_version"),
+                        "script_sha256": artifact.get("script_sha256"),
+                        "artifact_id": artifact["id"],
+                        "created_at": now,
+                    })
+                    seq += 1
+                    entry["removed"] += 1
+                    removed_total += 1
+            if not args.dry_run:
+                conn.exec_driver_sql(
+                    "UPDATE scrape_runs SET summary_removed = ? WHERE run_id = ?",
+                    (removed_total, run_id),
+                )
+    finally:
+        engine.dispose()
+
+    report["removed_total"] = removed_total
+    report["status"] = "ok" if not report["errors"] else "needs_review"
+    _print_json(report)
+    if args.dry_run:
+        return 0 if not report["errors"] else 1
+    return 0 if report["status"] == "ok" else 1
 
 
 def _add_common(parser):
@@ -486,6 +928,34 @@ def build_parser():
     reject.add_argument("--plan-id", required=True)
     reject.add_argument("--reason", required=True)
     reject.set_defaults(func=cmd_reject)
+
+    prune = sub.add_parser(
+        "prune", help="remove library links whose source file disappeared"
+    )
+    _add_common(prune)
+    prune_filter = prune.add_mutually_exclusive_group(required=True)
+    prune_filter.add_argument("--series", help="exact series_key")
+    prune_filter.add_argument(
+        "--all-airing", action="store_true", help="all series with airing_status=airing"
+    )
+    prune.add_argument(
+        "--threshold",
+        type=float,
+        default=0.2,
+        help="max missing-source ratio before stopping (default 0.2)",
+    )
+    prune.add_argument(
+        "--min-missing",
+        type=int,
+        default=3,
+        help="only apply --threshold when at least N artifacts are missing (default 3)",
+    )
+    prune.add_argument("--dry-run", action="store_true", help="report without changes")
+    prune.add_argument(
+        "--force", action="store_true", help="ignore the missing-source threshold"
+    )
+    prune.add_argument("--run-id", help="run id for the log (default: now)")
+    prune.set_defaults(func=cmd_prune)
 
     plans = sub.add_parser("plans", help="list plan history")
     _add_common(plans)

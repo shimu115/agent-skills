@@ -214,6 +214,25 @@ python "$TOOL" items --config config.json \
 python "$TOOL" items --db data/scraping-logs.db --run-id 20261126-153000
 ```
 
+### coverage
+
+```sh
+python -B .../scrape_log.py coverage --config "<ws>/config.json" --series tmdb:100049
+python -B .../scrape_log.py coverage --config "<ws>/config.json" --airing-only
+```
+
+只读查询 `scrape_series` / `scrape_artifacts`，按集输出视频状态与字幕语言：
+
+```json
+{"schema": "media-scraping-coverage/v1", "series": [{
+  "series_key": "tmdb:100049", "title": "总之就是非常可爱 (2020)",
+  "episodes": [{"season": 1, "episode": 1, "video": "verified",
+                "subtitles": [{"language": "zh-Hans", "status": "verified"}]}]
+}]}
+```
+
+`--series` 精确过滤；`--airing-only` 只看 `airing_status=airing`。数据库不存在时不创建文件，直接报错。
+
 ### 参数
 
 `runs`：
