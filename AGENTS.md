@@ -1,6 +1,6 @@
 # AGENTS
 
-本仓库是个人 skill 备份，以 Markdown 为主；skill 自带脚本放在 `skills/<kebab-case-name>/scripts/`，只用标准库，不引入构建、依赖和 CI。
+本仓库是个人 skill 备份，以 Markdown 为主；skill 自带脚本放在 `skills/<kebab-case-name>/scripts/`。
 
 ## 新增 skill
 
