@@ -7,7 +7,7 @@
 - 新建 `skills/<kebab-case-name>/SKILL.md`，frontmatter 必须有 `name` 与 `description`
 - `name` 与目录名一致
 - 在 README 的 Skills 表补一行（名称链接、用途、版本）
-- 需要脚本时放在 `scripts/`，只用标准库；在 `SKILL.md` 或 `references/` 写明路径与用法
+- 需要脚本时放在 `scripts/`；在 `SKILL.md` 或 `references/` 写明路径与用法
 - 不要修改其他已有 skill
 
 ## 修改 skill
