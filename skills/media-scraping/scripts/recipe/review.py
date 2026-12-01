@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import (
     ARTWORK_EXTENSIONS,
-    CATEGORIES,
     DANMAKU_EXTENSIONS,
     EPISODIC_MEDIA_TYPES,
     PLAN_SCHEMA,
@@ -18,6 +17,8 @@ from . import (
     SUB_EXTENSIONS,
     VIDEO_EXTENSIONS,
     RecipeError,
+    check_windows_segment,
+    normalize_title_for_filename,
 )
 from .context import context_hash, snapshot_matches, target_root_for
 from .registry import script_hash_for
@@ -118,18 +119,6 @@ FORBIDDEN_ATTRS = {
     "read_bytes",
     "write_bytes",
 }
-
-
-def normalize_title_for_filename(value: str) -> str:
-    """Apply §12.2 title rules used by both recipes and this review."""
-
-    text = str(value or "").strip()
-    text = re.sub(r"\s+", ".", text)
-    text = re.sub(r"[/:;,]+", ".", text)
-    text = re.sub(r'[<>"\\|?*]+', "", text)
-    text = re.sub(r"[\x00-\x1f\x7f]+", "", text)
-    text = re.sub(r"\.{2,}", ".", text)
-    return text.strip(".")
 
 
 def _module_allowed(name: Optional[str]) -> bool:
@@ -375,26 +364,7 @@ def validate_plan_structure(
 
 
 def _check_windows_segment(segment: str) -> List[str]:
-    problems: List[str] = []
-    if not segment:
-        problems.append("empty path segment")
-        return problems
-    if segment in (".", ".."):
-        problems.append("relative path segment: %s" % segment)
-    if segment != segment.strip():
-        problems.append("segment has leading/trailing whitespace: %r" % segment)
-    if segment.endswith("."):
-        problems.append("segment ends with a dot: %s" % segment)
-    if re.search(r'[<>:"|?*\\]', segment):
-        problems.append("segment has a Windows-reserved character: %s" % segment)
-    if any(ord(char) < 32 for char in segment):
-        problems.append("segment has a control character: %r" % segment)
-    stem = segment.split(".", 1)[0].upper()
-    if stem in {"CON", "PRN", "AUX", "NUL"} or re.fullmatch(r"(?:COM|LPT)[1-9]", stem):
-        problems.append("segment is a Windows reserved device name: %s" % segment)
-    if len(segment) > 255:
-        problems.append("segment is longer than 255 characters")
-    return problems
+    return check_windows_segment(segment)
 
 
 def check_target_syntax(target: str) -> List[str]:
@@ -768,9 +738,7 @@ def review_plan(
         syntax = check_target_syntax(target)
         for problem in syntax:
             path_errors.append("%s: %s" % (source["id"], problem))
-        if target.split("/", 1)[0] not in CATEGORIES:
-            path_errors.append("%s: target root is not a media category" % source["id"])
-        elif target.split("/", 1)[0] != context["category"]:
+        if target.split("/", 1)[0] != context["category"]:
             path_errors.append(
                 "%s: target category %s does not match context category %s"
                 % (

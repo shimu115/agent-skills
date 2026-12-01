@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import (
     ARTWORK_NAMES,
     CATEGORIES,
+    CATEGORY_BY_MEDIA_TYPE,
     CODEC_RE,
     CONTEXT_SCHEMA,
     EPISODIC_MEDIA_TYPES,
@@ -27,7 +28,10 @@ from . import (
     ROLES,
     RUN_ID_RE,
     SOURCE_ID_RE,
+    YEAR_SUFFIX_RE,
     RecipeError,
+    check_windows_segment,
+    normalize_title_for_filename,
     release_group_for_filename,
 )
 
@@ -39,6 +43,52 @@ def _path_is_within(path: str, root: str) -> bool:
         return os.path.commonpath([path_n, root_n]) == root_n
     except (OSError, ValueError):
         return False
+
+
+def workspace_category_map(workspace: str) -> Dict[str, str]:
+    """Read the optional logical-to-directory category map from config.json.
+
+    ``config.json`` may map a §4 category such as ``Anime`` to an existing
+    library directory such as ``动漫``; recipes then receive the directory name
+    in ``context["category"]`` and keep building plain relative targets.
+    """
+
+    path = os.path.join(workspace, "config.json")
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise RecipeError("cannot read workspace config %s: %s" % (path, exc))
+    if not isinstance(data, dict):
+        raise RecipeError("workspace config must be a JSON object: %s" % path)
+    raw = data.get("categories")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RecipeError("config.categories must be a JSON object")
+    mapping: Dict[str, str] = {}
+    used: Dict[str, str] = {}
+    for key, value in raw.items():
+        if key not in CATEGORIES:
+            raise RecipeError("config.categories has unknown category %s" % key)
+        if not isinstance(value, str) or not value.strip():
+            raise RecipeError("config.categories.%s must be a non-empty string" % key)
+        problems = check_windows_segment(value)
+        if problems:
+            raise RecipeError(
+                "config.categories.%s is not a valid directory name: %s"
+                % (key, "; ".join(problems))
+            )
+        if value in used:
+            raise RecipeError(
+                "config.categories maps %s and %s to the same directory %s"
+                % (used[value], key, value)
+            )
+        used[value] = key
+        mapping[key] = value
+    return mapping
 
 
 def _require_str(value: Any, name: str, allow_empty: bool = False) -> str:
@@ -67,10 +117,11 @@ def _optional_str(value: Any, name: str) -> Optional[str]:
 
 def _validate_folder_name(value: str, name: str) -> str:
     text = _require_str(value, name)
-    if text in (".", "..") or "/" in text or "\\" in text:
-        raise RecipeError("%s must be a single directory name" % name)
-    if text.endswith(".") or text.endswith(" "):
-        raise RecipeError("%s must not end with a dot or space" % name)
+    problems = check_windows_segment(text)
+    if problems:
+        raise RecipeError(
+            "%s is not a valid directory name: %s" % (name, "; ".join(problems))
+        )
     return text
 
 
@@ -165,6 +216,12 @@ def _validate_units(raw: Any, media_type: str, release_group: str) -> List[Dict[
             raise RecipeError("%s.filename_title must not contain a path separator" % label)
         if title.endswith(".") or title.endswith(" "):
             raise RecipeError("%s.filename_title must not end with a dot or space" % label)
+        normalized_title = normalize_title_for_filename(title)
+        if normalized_title != title:
+            raise RecipeError(
+                "%s.filename_title is not normalized by §12.2; use %r"
+                % (label, normalized_title)
+            )
         year = _require_int(item.get("year"), label + ".year", 1000)
         if year > 9999:
             raise RecipeError("%s.year must be a 4-digit year" % label)
@@ -272,8 +329,15 @@ def _validate_sources(
                 )
             if os.path.splitext(artwork_kind)[1].lower() != extension:
                 raise RecipeError("%s artwork extension does not match source" % label)
+            if unit_index is not None:
+                raise RecipeError(
+                    "%s.unit must be null for artwork; images belong to the media folder"
+                    % label
+                )
         elif artwork_kind is not None:
             raise RecipeError("%s.artwork_kind is only valid for artwork" % label)
+        if role == "subtitle" and language is None:
+            raise RecipeError("%s.language is required for subtitle" % label)
         video_source_id = item.get("video_source_id")
         if video_source_id is not None:
             video_source_id = _require_str(video_source_id, label + ".video_source_id")
@@ -349,6 +413,62 @@ def _validate_sources(
     return sources
 
 
+def _validate_series_year(
+    series: Dict[str, Any], units: List[Dict[str, Any]], media_type: str
+) -> None:
+    """Enforce the ``Title (Year)`` folder rule for the categories that define it."""
+
+    if media_type not in ("movie", "anime_movie", "tv", "anime", "special"):
+        return
+    year = series.get("year")
+    if year is None:
+        raise RecipeError("series.year is required for %s" % media_type)
+    folder = series["folder_name"]
+    match = YEAR_SUFFIX_RE.match(folder)
+    if match is None:
+        raise RecipeError(
+            "series.folder_name must be '<title> (<year>)'%s"
+            % (
+                " or '<title> (<year>) - <version>'"
+                if media_type not in EPISODIC_MEDIA_TYPES
+                else ""
+            )
+        )
+    folder_year = int(match.group("year"))
+    if folder_year != year:
+        raise RecipeError(
+            "series.folder_name year %d does not match series.year %d"
+            % (folder_year, year)
+        )
+    version = match.group("version")
+    if media_type in EPISODIC_MEDIA_TYPES:
+        if version is not None:
+            raise RecipeError(
+                "series.folder_name must not carry a version suffix for %s" % media_type
+            )
+    else:
+        versions = [unit["version"] for unit in units if unit["version"] is not None]
+        if version is None and versions:
+            raise RecipeError(
+                "series.folder_name must end with ' - <version>' for a multi-version movie"
+            )
+        if version is not None:
+            if len(units) != 1:
+                raise RecipeError(
+                    "a multi-version movie folder requires exactly one unit"
+                )
+            if units[0]["version"] != version:
+                raise RecipeError(
+                    "series.folder_name version does not match unit.version"
+                )
+    for unit in units:
+        if unit["year"] != year:
+            raise RecipeError(
+                "units[%d].year %d does not match series.year %d"
+                % (unit["index"], unit["year"], year)
+            )
+
+
 def validate_context(
     doc: Dict[str, Any],
     expected_workspace: Optional[str] = None,
@@ -375,9 +495,26 @@ def validate_context(
     media_type = _require_str(doc.get("media_type"), "media_type")
     if media_type not in MEDIA_TYPES:
         raise RecipeError("media_type must be one of %s" % ", ".join(sorted(MEDIA_TYPES)))
-    category = _require_str(doc.get("category"), "category")
-    if category not in CATEGORIES:
-        raise RecipeError("category must be one of %s" % ", ".join(sorted(CATEGORIES)))
+    raw_category = _require_str(doc.get("category"), "category")
+    category_map = workspace_category_map(workspace)
+    logical_category = raw_category if raw_category in CATEGORIES else None
+    if logical_category is None:
+        for key, value in category_map.items():
+            if value == raw_category:
+                logical_category = key
+                break
+    if logical_category is None:
+        raise RecipeError(
+            "category %s is neither a known category nor mapped in config.categories"
+            % raw_category
+        )
+    allowed_categories = CATEGORY_BY_MEDIA_TYPE[media_type]
+    if logical_category not in allowed_categories:
+        raise RecipeError(
+            "category %s does not match media_type %s; expected %s"
+            % (logical_category, media_type, " or ".join(sorted(allowed_categories)))
+        )
+    category = category_map.get(logical_category, logical_category)
     release_group = _optional_str(doc.get("release_group"), "release_group") or ""
     series_key = doc.get("series_key")
     if series_key is not None:
@@ -393,7 +530,10 @@ def validate_context(
     elif library_raw is not None:
         raise RecipeError("library_root must be null in in_place mode")
     series = _validate_series(doc.get("series"))
+    if media_type in EPISODIC_MEDIA_TYPES and series.get("collection_dir"):
+        raise RecipeError("series.collection_dir is only valid for movie categories")
     units = _validate_units(doc.get("units"), media_type, release_group)
+    _validate_series_year(series, units, media_type)
     sources = _validate_sources(
         doc.get("sources"), workspace, library_root, units, verify_snapshot
     )

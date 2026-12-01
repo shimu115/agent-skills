@@ -131,3 +131,60 @@ def is_windows_reserved(name: str) -> bool:
     if stem in {"CON", "PRN", "AUX", "NUL"}:
         return True
     return bool(re.fullmatch(r"(?:COM|LPT)[1-9]", stem))
+
+
+# §4 categories are fixed per media type.  ``special`` covers Season 0 of a
+# series, so it stays in the category of its parent series.
+CATEGORY_BY_MEDIA_TYPE = {
+    "movie": {"Movies"},
+    "anime_movie": {"Anime Movies"},
+    "tv": {"TV Shows"},
+    "anime": {"Anime"},
+    "special": {"Anime", "TV Shows"},
+    "documentary": {"Documentaries"},
+    "music": {"Music"},
+}
+
+YEAR_SUFFIX_RE = re.compile(
+    r"^(?P<title>.+?) \((?P<year>\d{4})\)(?: - (?P<version>.+))?$"
+)
+
+
+def check_windows_segment(segment: str) -> list:
+    """Return naming problems for one target or directory segment.
+
+    Shared by context validation and plan review so an invalid Agent-provided
+    name fails before a recipe is disabled.
+    """
+
+    problems = []
+    if not segment:
+        problems.append("empty path segment")
+        return problems
+    if segment in (".", ".."):
+        problems.append("relative path segment: %s" % segment)
+    if segment != segment.strip():
+        problems.append("segment has leading/trailing whitespace: %r" % segment)
+    if segment.endswith("."):
+        problems.append("segment ends with a dot: %s" % segment)
+    if re.search(r'[<>:"|?*\\]', segment):
+        problems.append("segment has a Windows-reserved character: %s" % segment)
+    if any(ord(char) < 32 for char in segment):
+        problems.append("segment has a control character: %r" % segment)
+    if is_windows_reserved(segment):
+        problems.append("segment is a Windows reserved device name: %s" % segment)
+    if len(segment) > 255:
+        problems.append("segment is longer than 255 characters")
+    return problems
+
+
+def normalize_title_for_filename(value: str) -> str:
+    """Apply the §12.2 title rules shared by recipes, context, and review."""
+
+    text = str(value or "").strip()
+    text = re.sub(r"\s+", ".", text)
+    text = re.sub(r"[/:;,]+", ".", text)
+    text = re.sub(r'[<>"\\|?*]+', "", text)
+    text = re.sub(r"[\x00-\x1f\x7f]+", "", text)
+    text = re.sub(r"\.{2,}", ".", text)
+    return text.strip(".")

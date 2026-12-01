@@ -201,18 +201,18 @@ def build_plan(context):
 | `mode` | `ingest` 或 `in_place` |
 | `library_root` | `ingest` 必填且目录存在；`in_place` 必须为 `null` |
 | `media_type` | `movie` / `tv` / `anime` / `anime_movie` / `special` / `documentary` / `music` |
-| `category` | `Movies` / `Anime Movies` / `TV Shows` / `Anime` / `Documentaries` / `Music` |
+| `category` | `Movies` / `Anime Movies` / `TV Shows` / `Anime` / `Documentaries` / `Music`；必须与 `media_type` 对应（`special` 允许 `Anime` 或 `TV Shows`）。配置了 `config.json` 的 `categories` 时可写映射后的目录名 |
 | `release_group` | 原始发布组文本，可为空 |
 | `series_key` | 可选；建议用 `tmdb:<id>`，用于避免同名作品误匹配 |
-| `series.folder_name` | 最终系列/电影目录名；中文优先，不能含路径分隔符 |
+| `series.folder_name` | 最终系列/电影目录名；中文优先；必须是 `标题 (年份)`，多版本电影为 `标题 (年份) - 版本`，年份与 `series.year` 一致 |
 | `series.collection_dir` | 电影系列目录名，可为 `null`；剧集必须为 `null` |
-| `units[].filename_title` | 文件名标题，必须已按 §12.2 规范化 |
+| `units[].filename_title` | 文件名标题，必须已按 §12.2 规范化（否则 `find`/`plan` 直接报错） |
 | `units[].version` | 仅电影多版本使用；目录名必须以 ` - <version>` 结尾 |
 | `sources[].id` | `[A-Za-z0-9_-]{1,64}`，稳定且唯一 |
 | `sources[].role` | `video` / `subtitle` / `danmaku` / `artwork` |
-| `sources[].unit` | 关联 `units` 下标；图片可为 `null` |
+| `sources[].unit` | 关联 `units` 下标；`artwork` 必须为 `null` |
 | `sources[].video_source_id` | 字幕/弹幕必填，指向 `role=video` 的 source |
-| `sources[].language` | 字幕语言后缀，如 `zh-Hans`、`zh-Hant`、`en` |
+| `sources[].language` | 字幕语言后缀，如 `zh-Hans`、`zh-Hant`、`en`；`subtitle` 必填 |
 | `sources[].artwork_kind` | `poster.jpg` / `fanart.jpg` / `banner.jpg` / `folder.jpg` / `clearlogo.png` |
 
 ## 布局匹配

@@ -5,9 +5,9 @@ description: 整理、重命名、入库媒体库文件时使用。统一 Movies
 
 # Media Scraping Specification
 
-Version: 1.12
+Version: 1.13
 
-> 变更记录：1.12（2026-11-30）新增本地命名配方（recipe）注册表与受控执行：`recipes/` 保存纯计划脚本，`data/recipes.db` 按发布组、媒体类型和源文件布局匹配并复用；`scripts/recipe_tool.py` 提供 `register` / `find` / `plan` / `review` / `apply` / `verify` / `promote` / `reject` / `plans`，依次完成硬链接和 staging→媒体库移动；确定性 review 与 Agent 语义 review 均通过才允许 apply，不增加人工审批步骤；recipe 不能操作文件，源文件永不被移动/复制/删除；日志 schema v1 不变。1.11（2026-11-26）新增数据库查询命令 `runs` / `items`：运行记录与操作记录分页查询，支持 `--run-id` / `--since` / `--until` / `--status` / `--media-type` 过滤，统一输出 `media-scraping-query/v1` JSON；`scripts/database/repository.py` 增加可复用查询接口；查询只读，不建表、不修改日志和 `config.json`。1.10（2026-11-26）数据库层改为 SQLAlchemy Core，`migrate` 支持 SQLite / MySQL / PostgreSQL；新增 `scripts/database/`（连接、表结构、仓储、迁移）与 `scripts/database/requirements.txt`，后者是本 skill 唯一的依赖例外，仅 `migrate` 需要；Markdown 日志格式与迁移兼容性不变。1.9（2026-11-26）日志脚本改为随 skill 安装的 `scripts/scrape_log.py`，直接执行，不再从 `references/scrape-log-tool.md` 提取；参考文档只保留用法。1.8（2026-11-26）新增 `references/scrape-log-tool.md`：`init` / `add` / `finish` / `validate` 按模板生成日志，`migrate` 将 v1 md 迁移到 SQLite（生成 SQL、事务导入、行数校验、归档、可选原子更新 `config.json`）；`finished_at` 运行中允许为 `null`，空 `note` 迁移为 `NULL`。1.7（2026-11-26）新增标准 Markdown 日志模板 `references/scrape-log-template.md`（YAML frontmatter + 固定 Records 表），md→SQL 只迁移符合模板的日志；旧格式日志不自动迁移，需先归一化。1.6（2026-11-26）新增固定工作区与首次运行设置（`config.json`）、刮削日志存储（Markdown / 数据库，默认 SQLite）、md 日志迁移为 SQL、入库与不入库两种流程（`tmp/` 中转、`backup/` 硬链接备份）。规范内容以本文为准，修改规范时同步更新此处。
+> 变更记录：1.13（2026-12-01）收紧 recipe context 校验，避免 Agent 输入错误被误判为 recipe 错误而禁用配方：`category` 必须与 `media_type` 对应；`series.folder_name` 必须为 `标题 (年份)`（多版本电影为 `标题 (年份) - 版本`），且与 `series.year`、`units[].year` 一致；`filename_title` 必须已按 §12.2 规范化；`subtitle` 必须提供 `language`；`artwork` 的 `unit` 必须为 `null`；`collection_dir` 只允许电影分类；目录名按 Windows 段规则校验（保留字符、设备名、长度）。这些错误在 `find`/`plan` 阶段直接报 `ERROR`，不再禁用 recipe；新增 `config.json` 的 `categories` 映射，可把第 4 节分类映射到已有目录（如 `Anime`→`动漫`）。1.12（2026-11-30）新增本地命名配方（recipe）注册表与受控执行：`recipes/` 保存纯计划脚本，`data/recipes.db` 按发布组、媒体类型和源文件布局匹配并复用；`scripts/recipe_tool.py` 提供 `register` / `find` / `plan` / `review` / `apply` / `verify` / `promote` / `reject` / `plans`，依次完成硬链接和 staging→媒体库移动；确定性 review 与 Agent 语义 review 均通过才允许 apply，不增加人工审批步骤；recipe 不能操作文件，源文件永不被移动/复制/删除；日志 schema v1 不变。1.11（2026-11-26）新增数据库查询命令 `runs` / `items`：运行记录与操作记录分页查询，支持 `--run-id` / `--since` / `--until` / `--status` / `--media-type` 过滤，统一输出 `media-scraping-query/v1` JSON；`scripts/database/repository.py` 增加可复用查询接口；查询只读，不建表、不修改日志和 `config.json`。1.10（2026-11-26）数据库层改为 SQLAlchemy Core，`migrate` 支持 SQLite / MySQL / PostgreSQL；新增 `scripts/database/`（连接、表结构、仓储、迁移）与 `scripts/database/requirements.txt`，后者是本 skill 唯一的依赖例外，仅 `migrate` 需要；Markdown 日志格式与迁移兼容性不变。1.9（2026-11-26）日志脚本改为随 skill 安装的 `scripts/scrape_log.py`，直接执行，不再从 `references/scrape-log-tool.md` 提取；参考文档只保留用法。1.8（2026-11-26）新增 `references/scrape-log-tool.md`：`init` / `add` / `finish` / `validate` 按模板生成日志，`migrate` 将 v1 md 迁移到 SQLite（生成 SQL、事务导入、行数校验、归档、可选原子更新 `config.json`）；`finished_at` 运行中允许为 `null`，空 `note` 迁移为 `NULL`。1.7（2026-11-26）新增标准 Markdown 日志模板 `references/scrape-log-template.md`（YAML frontmatter + 固定 Records 表），md→SQL 只迁移符合模板的日志；旧格式日志不自动迁移，需先归一化。1.6（2026-11-26）新增固定工作区与首次运行设置（`config.json`）、刮削日志存储（Markdown / 数据库，默认 SQLite）、md 日志迁移为 SQL、入库与不入库两种流程（`tmp/` 中转、`backup/` 硬链接备份）。规范内容以本文为准，修改规范时同步更新此处。
 
 ---
 
@@ -117,6 +117,8 @@ Media/
 Agent 不允许创建新的媒体分类。
 
 入库模式下，该结构位于 `config.json` 的 `jellyfin_library` 根目录；不入库模式下，该结构位于工作区根目录（第 23 节）。
+
+已有媒体库使用其他目录名时，可在 `config.json` 的 `categories` 中把第 4 节的分类映射到实际目录（如 `"Anime": "动漫"`）；recipe context、review 与 target 均使用映射后的目录名，逻辑分类不变。
 
 ---
 
@@ -1350,6 +1352,7 @@ PostgreSQL 把 `type` 改为 `postgresql`，端口默认 5432，其余字段相�
 - `database` 的 `type` 支持 `sqlite` / `mysql` / `postgresql`；数据库名可写作 `database` 或 `name`（同时存在时以 `database` 为准）。
 - 密码只从 `password_env` 指定的环境变量读取，默认 `MEDIA_SCRAPING_DB_PASSWORD`；不得把密码写入 `config.json`、日志或 SQL。MySQL / PostgreSQL 数据库本身必须已存在。
 - `jellyfin_library` 是媒体库根目录，其下直接使用第 4 节的分类结构。
+- `categories` 可选：把第 4 节分类映射到实际目录名，如 `{"Anime": "动漫", "Anime Movies": "动画电影", "Movies": "movie", "TV Shows": "电视剧"}`。键必须是第 4 节分类，值必须是单个合法目录名且不重复；context 可用逻辑分类或映射后的目录名，recipe 收到的是目录名。
 - `~` 在读取时展开为当前用户主目录。
 - `config.json` 已存在时不得覆盖；修改时保留未涉及字段。
 - `config.json` 无法解析时停止，要求用户修复或确认重建，不得静默覆盖。
@@ -1469,6 +1472,11 @@ def build_plan(context):
 - 禁止 `open`、`eval`、`exec`、`getattr`、`os`、`pathlib`、`shutil`、`subprocess`、`socket`、`urllib`、`ctypes`、dunder 属性等；注册与执行阶段都会拦截。
 - context 由 Agent 从 Jellyfin/TMDB/ffprobe 与源文件列表生成；recipe 不得从文件名猜测标题、年份或季集号。
 - context 写到 `<workspace>/data/context/<run_id>.json`；不得写进 `tmp/<run_id>/`（apply 要求 staging 为空），同一 `run_id` 不得覆盖。
+- `category` 必须与 `media_type` 对应：`movie`→`Movies`、`anime_movie`→`Anime Movies`、`tv`→`TV Shows`、`anime`→`Anime`、`special`→`Anime` 或 `TV Shows`、`documentary`→`Documentaries`、`music`→`Music`；已配置 `config.json` 的 `categories` 时，可写逻辑分类或映射后的目录名，recipe 收到目录名。
+- `series.folder_name` 必须是 `标题 (年份)`（电影多版本为 `标题 (年份) - 版本`），年份与 `series.year`、`units[].year` 一致；`collection_dir` 只用于电影分类。
+- `filename_title` 必须是已按 §12.2 规范化的标题（空格、`/`、`:`、`;`、`,` 等已处理）；未规范化会在 `find`/`plan` 阶段直接报错，不会进入 review。
+- `subtitle` source 必须提供 `language`；`artwork` 的 `unit` 必须为 `null`（图片放在作品目录，不放在 Season）。
+- 上述字段错误属于 context 错误：`find`/`plan` 直接返回 `ERROR`，不会禁用 recipe；只有 recipe 生成的计划本身不合规才会禁用 recipe。
 - NFO 没有固定命名规范，本版 recipe 不处理，按现有流程单独处理。
 
 recipe 模板、context 字段与布局匹配示例见 [`references/recipe-template.md`](references/recipe-template.md)。

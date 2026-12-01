@@ -188,11 +188,13 @@ context 固定写到 `<workspace>/data/context/<run_id>.json`，不要写进 `tm
 关键约束：
 
 - 标题、年份、季集号必须来自 Jellyfin/TMDB；不能从源文件名猜测。
-- `filename_title` 必须是 §12.2 规范化后的文件名标题；`filename_release_group` 是空格转 `.` 后的发布组。
-- `series.folder_name` 是最终目录名（中文优先），不是 TMDB 原始标题。
-- 每个 source 必须有稳定 `id`；`subtitle` / `danmaku` 用 `video_source_id` 指定所属视频；`artwork` 用 `artwork_kind` 指定固定图片名。
+- `filename_title` 必须是 §12.2 规范化后的文件名标题；未规范化（含空格、`:`、`;` 等）会在 `find`/`plan` 阶段报 `ERROR`。`filename_release_group` 是空格转 `.` 后的发布组。
+- `series.folder_name` 是最终目录名（中文优先），不是 TMDB 原始标题；必须是 `标题 (年份)`，多版本电影为 `标题 (年份) - 版本`，年份与 `series.year`、`units[].year` 一致。`collection_dir` 只允许电影分类。
+- `category` 必须与 `media_type` 对应：`movie`→`Movies`、`anime_movie`→`Anime Movies`、`tv`→`TV Shows`、`anime`→`Anime`、`special`→`Anime`/`TV Shows`、`documentary`→`Documentaries`、`music`→`Music`。工作区 `config.json` 配置了 `categories` 映射时，context 可写逻辑分类或映射后的目录名；recipe 收到的是目录名。
+- 每个 source 必须有稳定 `id`；`subtitle` / `danmaku` 用 `video_source_id` 指定所属视频，`subtitle` 还必须提供 `language`；`artwork` 用 `artwork_kind` 指定固定图片名，且 `unit` 必须为 `null`。
 - `library_root` 在 `ingest` 模式必填；`in_place` 模式必须为 `null`。
 - `run_id` 形如 `YYYYMMDD-HHmmss`，同时用于 `tmp/<run_id>/` 和日志。
+- 以上 context 错误由 `find`/`plan` 直接返回 `ERROR`，不会创建计划，也不会禁用 recipe。
 
 ## 安全边界
 
