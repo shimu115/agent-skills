@@ -345,7 +345,7 @@ def _logging_available(workspace):
     return os.path.isfile(os.path.join(workspace, "config.json"))
 
 
-def _record_plan(workspace, plan_row, context, items):
+def _record_plan(workspace, plan_row, context, items, unlinks=None):
     """Write the v2 run/artifact/event rows after verify or promote succeeds.
 
     ``items`` are the successful manifest entries.  In ingest mode each entry
@@ -428,6 +428,29 @@ def _record_plan(workspace, plan_row, context, items):
                     "summary_removed": 0,
                 })
             seq = repo.next_item_seq(run_id)
+            removed = 0
+            for old in unlinks or []:
+                repo.insert_item({
+                    "run_id": run_id,
+                    "seq": seq,
+                    "action": "unlink",
+                    "media_type": context["media_type"],
+                    "series_key": old.get("series_key"),
+                    "season": old.get("season"),
+                    "episode": old.get("episode"),
+                    "role": old.get("role"),
+                    "language": old.get("language"),
+                    "variant": old.get("variant"),
+                    "source_path": old.get("source_path"),
+                    "target_path": old.get("target_path"),
+                    "status": "done",
+                    "note": "replace",
+                    **recipe_fields,
+                    "artifact_id": old.get("id"),
+                    "created_at": now,
+                })
+                seq += 1
+                removed += 1
             for entry in items:
                 status = entry.get("status")
                 source = sources.get(entry.get("source_id"))
@@ -521,6 +544,7 @@ def _record_plan(workspace, plan_row, context, items):
                     summary_added=models.scrape_runs.c.summary_added + added,
                     summary_skipped=models.scrape_runs.c.summary_skipped + skipped,
                     summary_errors=models.scrape_runs.c.summary_errors + errors,
+                    summary_removed=models.scrape_runs.c.summary_removed + removed,
                 )
             )
     finally:
@@ -782,6 +806,179 @@ def cmd_sync(args):
     report["status"] = "ok" if not report["errors"] else "needs_review"
     _print_json(report)
     return 0 if report["status"] == "ok" else 1
+
+
+REPLACE_SCHEMA = "media-scraping-replace/v1"
+
+
+def _load_series_artifacts(workspace, series_key):
+    config = _workspace_config(workspace)
+    try:
+        from database import connection
+        from database.repository import Repository
+    except ImportError as exc:
+        raise RecipeError("replace requires the database dependencies: %s" % exc)
+    engine, _settings = connection.build_engine(config)
+    connection.create_schema(engine)
+    try:
+        with engine.connect() as conn:
+            return Repository(conn).list_artifacts(series_key=series_key)
+    finally:
+        engine.dispose()
+
+
+def _identity_key(identity):
+    return (
+        identity["season"],
+        identity["episode"],
+        identity["role"],
+        identity["language"],
+        identity["variant"],
+    )
+
+
+def cmd_replace(args):
+    if not args.agent_reviewed:
+        raise RecipeError("replace requires --agent-reviewed")
+    note = (args.note or "").strip()
+    if not note:
+        raise RecipeError("replace requires a non-empty --note")
+    workspace = _resolve_workspace(args)
+    context = load_context(args.context, expected_workspace=workspace)
+    if context["mode"] != "ingest":
+        raise RecipeError("replace is only valid in ingest mode")
+    series_key = context.get("series_key")
+    if not series_key or series_key != args.series:
+        raise RecipeError(
+            "replace --series must match context.series_key (%s)" % series_key
+        )
+    if not _logging_available(workspace):
+        raise RecipeError("replace requires a workspace config.json")
+    config = _workspace_config(workspace)
+    library = config.get("jellyfin_library")
+    if not library or not os.path.isdir(
+        os.path.realpath(os.path.abspath(os.path.expanduser(str(library))))
+    ):
+        raise RecipeError("config.jellyfin_library is required and must exist")
+    library = os.path.realpath(os.path.abspath(os.path.expanduser(str(library))))
+
+    conn = connect(workspace, create=True)
+    recipe = get_recipe(conn, args.recipe_id)
+    plan_row, _items, plan_errors = create_plan_for_context(
+        conn, workspace, context, recipe, timeout=args.timeout
+    )
+    plan_id = plan_row["plan_id"]
+    if plan_errors:
+        _print_json({
+            "schema": REPLACE_SCHEMA,
+            "action": "replace",
+            "status": "failed",
+            "stage": "plan",
+            "plan_id": plan_id,
+            "errors": plan_errors,
+        })
+        return 1
+
+    report = review_and_record(conn, get_plan(conn, plan_id), workspace)
+    if report.get("status") != "passed":
+        _print_json({
+            "schema": REPLACE_SCHEMA,
+            "action": "replace",
+            "status": "failed",
+            "stage": "review",
+            "plan_id": plan_id,
+            "review": report,
+        })
+        return 1
+
+    apply_manifest = apply_plan(conn, get_plan(conn, plan_id), workspace, note)
+    if apply_manifest.get("status") != "applied":
+        _print_json({
+            "schema": REPLACE_SCHEMA,
+            "action": "replace",
+            "status": "failed",
+            "stage": "apply",
+            "plan_id": plan_id,
+            "manifest": apply_manifest,
+        })
+        return 1
+
+    verify_manifest = verify_recorded_plan(conn, get_plan(conn, plan_id), workspace)
+    if verify_manifest.get("status") != "verified":
+        _print_json({
+            "schema": REPLACE_SCHEMA,
+            "action": "replace",
+            "status": "failed",
+            "stage": "verify",
+            "plan_id": plan_id,
+            "manifest": verify_manifest,
+        })
+        return 1
+
+    old_artifacts = {
+        _identity_key(artifact): artifact
+        for artifact in _load_series_artifacts(workspace, series_key)
+    }
+    promote_manifest = promote_recorded_plan(conn, get_plan(conn, plan_id), workspace)
+    if promote_manifest.get("status") not in ("promoted", "promote_partial"):
+        _print_json({
+            "schema": REPLACE_SCHEMA,
+            "action": "replace",
+            "status": "failed",
+            "stage": "promote",
+            "plan_id": plan_id,
+            "manifest": promote_manifest,
+        })
+        return 1
+
+    sources = {source["id"]: source for source in context["sources"]}
+    unlinks = []
+    cleanup_errors = []
+    for item in promote_manifest.get("items", []):
+        if item.get("status") not in ("moved", "skipped"):
+            continue
+        source = sources.get(item.get("source_id"))
+        if source is None:
+            continue
+        old = old_artifacts.get(_identity_key(_artifact_identity(context, source)))
+        if old is None or old.get("target_path") == item.get("target"):
+            continue
+        old_abs, path_error = _safe_target(library, old["target_path"])
+        if path_error:
+            cleanup_errors.append(path_error)
+            continue
+        if os.path.lexists(old_abs):
+            try:
+                os.unlink(old_abs)
+            except OSError as exc:
+                cleanup_errors.append("cannot unlink %s: %s" % (old_abs, exc))
+                continue
+        unlinks.append(old)
+
+    log_error = None
+    if _logging_available(workspace):
+        try:
+            _record_plan(
+                workspace, get_plan(conn, plan_id), context,
+                promote_manifest["items"], unlinks=unlinks,
+            )
+        except Exception as exc:
+            log_error = str(exc)
+
+    payload = {
+        "schema": REPLACE_SCHEMA,
+        "action": "replace",
+        "status": "replaced" if not cleanup_errors and not log_error else "needs_review",
+        "plan_id": plan_id,
+        "series_key": series_key,
+        "release_group": context.get("release_group"),
+        "removed": len(unlinks),
+        "promote": promote_manifest,
+        "cleanup_errors": cleanup_errors,
+        "log_error": log_error,
+    }
+    _print_json(payload)
+    return 0 if payload["status"] == "replaced" else 1
 
 
 def cmd_prune(args):
@@ -1055,6 +1252,18 @@ def build_parser():
     )
     sync.add_argument("--dry-run", action="store_true", help="report without updating")
     sync.set_defaults(func=cmd_sync)
+
+    replace = sub.add_parser(
+        "replace", help="replace a series' library links with a new source set"
+    )
+    _add_common(replace)
+    replace.add_argument("--context", required=True, help="new source context JSON")
+    replace.add_argument("--recipe-id", required=True)
+    replace.add_argument("--series", required=True, help="exact series_key")
+    replace.add_argument("--agent-reviewed", action="store_true")
+    replace.add_argument("--note", required=True)
+    replace.add_argument("--timeout", type=int, default=10)
+    replace.set_defaults(func=cmd_replace)
 
     prune = sub.add_parser(
         "prune", help="remove library links whose source file disappeared"

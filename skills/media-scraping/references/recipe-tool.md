@@ -172,6 +172,19 @@ python -B .../recipe_tool.py sync --workspace "<ws>" --airing-only
 - 成功时更新 `last_checked_at` / `updated_at`；`--dry-run` 只报告。
 - 不创建、不删除、不移动任何媒体文件；只更新日志数据库。
 
+### replace
+
+```sh
+python -B .../recipe_tool.py replace --workspace "<ws>"   --context "<ws>/data/context/<run_id>.json" --recipe-id 2   --series tmdb:100049 --agent-reviewed --note "VCB 停更，换 ANi"
+```
+
+- 仅 `ingest` 模式；`--series` 必须等于 `context.series_key`。
+- 依次执行 plan → review → apply → verify → promote，全部成功后才清理旧链接。
+- 清理按 `(season, episode, role, language, variant)` 身份匹配旧 artifact：删除旧媒体库硬链接、记 `action=unlink`、`note=replace`；源文件不删。
+- 新计划未覆盖的身份保留旧链接（允许部分换源）。
+- 新目标与旧目标必须不同：若同名目标已存在且 inode 不同，review 会失败（先人工处理该文件）。
+- 任一阶段失败即停止；`promote` 之后清理或写日志失败返回 1，`status=needs_review`。
+
 ### prune
 
 ```sh
