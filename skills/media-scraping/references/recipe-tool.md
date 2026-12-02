@@ -158,6 +158,20 @@ python -B .../recipe_tool.py promote --workspace "/path/to/work" --plan-id <plan
 - 目标已存在但 inode 不同：不覆盖，保留 staging，计划记 `promote_partial`。
 - 只清理空目录，不删除任何文件；仍有 staging 文件时保留并记录。
 
+### sync
+
+```sh
+python -B .../recipe_tool.py sync --workspace "<ws>" --series tmdb:100049 [--dry-run]
+python -B .../recipe_tool.py sync --workspace "<ws>" --airing-only
+```
+
+- 读取 `scrape_series`（默认全部，可 `--series` / `--airing-only`）；
+- `source_root` 缺失或不可达时标 `no_source_root` / `source_unreachable`；
+- 扫描源目录，统计 `files` / `video` / `subtitle` / `danmaku` / `artwork`；
+- 校验 `active_recipe_id`：不存在 → `recipe_missing`，禁用 → `recipe_disabled`，脚本 hash 变化 → `recipe_changed`；
+- 成功时更新 `last_checked_at` / `updated_at`；`--dry-run` 只报告。
+- 不创建、不删除、不移动任何媒体文件；只更新日志数据库。
+
 ### prune
 
 ```sh

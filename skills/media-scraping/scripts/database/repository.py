@@ -194,6 +194,13 @@ class Repository:
                 .values(**dict(row))
             )
 
+    def touch_series(self, series_key: str, when: str) -> None:
+        self.connection.execute(
+            models.scrape_series.update()
+            .where(models.scrape_series.c.series_key == series_key)
+            .values(last_checked_at=when, updated_at=when)
+        )
+
     def list_artifacts(
         self,
         *,

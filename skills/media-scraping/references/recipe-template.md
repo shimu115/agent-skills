@@ -198,6 +198,7 @@ def build_plan(context):
 | --- | --- |
 | `run_id` | `YYYYMMDD-HHmmss`；同时决定 `tmp/<run_id>/` |
 | `workspace` | 必须等于命令的工作区 |
+| `source_root` | 可选，源目录绝对路径；写入 `scrape_series.source_root`，供 `sync` 扫描 |
 | `mode` | `ingest` 或 `in_place` |
 | `library_root` | `ingest` 必填且目录存在；`in_place` 必须为 `null` |
 | `media_type` | `movie` / `tv` / `anime` / `anime_movie` / `special` / `documentary` / `music` |

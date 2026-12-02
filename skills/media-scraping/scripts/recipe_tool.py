@@ -19,7 +19,11 @@ sys.dont_write_bytecode = True
 
 from recipe import (
     APPLY_SCHEMA,
+    ARTWORK_EXTENSIONS,
+    DANMAKU_EXTENSIONS,
     FIND_SCHEMA,
+    SUB_EXTENSIONS,
+    VIDEO_EXTENSIONS,
     MEDIA_TYPES,
     PLAN_LIST_SCHEMA,
     PLAN_SCHEMA,
@@ -43,6 +47,7 @@ from recipe.registry import (
     list_recipes,
     register_recipe,
     resolve_script_path,
+    script_hash_for,
     set_recipe_status,
 )
 from recipe.review import validate_recipe_ast
@@ -396,7 +401,7 @@ def _record_plan(workspace, plan_row, context, items):
                     "media_type": context["media_type"],
                     "category": context["category"],
                     "library_dir": library_dir,
-                    "source_root": None,
+                    "source_root": context.get("source_root"),
                     "release_group": context.get("release_group") or "",
                     "active_recipe_id": recipe.get("id"),
                     "airing_status": (existing or {}).get("airing_status") or "airing",
@@ -668,6 +673,117 @@ def _safe_target(base, target):
     return path, ""
 
 
+SERIES_SYNC_SCHEMA = "media-scraping-series-sync/v1"
+
+
+def _scan_source_root(root):
+    counts = {"files": 0, "video": 0, "subtitle": 0, "danmaku": 0, "artwork": 0}
+    for _base, _dirs, names in os.walk(root):
+        for name in names:
+            extension = os.path.splitext(name)[1].lower()
+            counts["files"] += 1
+            if extension in VIDEO_EXTENSIONS:
+                counts["video"] += 1
+            elif extension in SUB_EXTENSIONS:
+                counts["subtitle"] += 1
+            elif extension in DANMAKU_EXTENSIONS:
+                counts["danmaku"] += 1
+            elif extension in ARTWORK_EXTENSIONS:
+                counts["artwork"] += 1
+    return counts
+
+
+def cmd_sync(args):
+    workspace = _resolve_workspace(args)
+    config = _workspace_config(workspace)
+    try:
+        from database import connection
+        from database.repository import Repository
+    except ImportError as exc:
+        raise RecipeError("sync requires the log database dependencies: %s" % exc)
+    recipe_conn = connect(workspace, create=False)
+    if recipe_conn is None:
+        raise RecipeError(
+            "recipe registry does not exist: %s"
+            % os.path.join(workspace, "data", "recipes.db")
+        )
+
+    engine, _settings = connection.build_engine(config)
+    if not args.dry_run:
+        connection.create_schema(engine)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    report = {
+        "schema": SERIES_SYNC_SCHEMA,
+        "action": "sync",
+        "dry_run": bool(args.dry_run),
+        "checked_at": now,
+        "series": [],
+        "errors": [],
+    }
+    try:
+        with engine.begin() as conn:
+            repo = Repository(conn)
+            rows = repo.list_series(
+                series_key=args.series, airing_only=bool(args.airing_only)
+            )
+            if not rows:
+                raise RecipeError("no tracked series matches the sync filter")
+            for series in rows:
+                entry = {
+                    "series_key": series["series_key"],
+                    "title": series["title"],
+                    "source_root": series.get("source_root"),
+                    "status": "ok",
+                    "files": 0,
+                    "video": 0,
+                    "subtitle": 0,
+                    "recipe": None,
+                    "error": None,
+                }
+                report["series"].append(entry)
+                root = series.get("source_root")
+                if not root:
+                    entry["status"] = "no_source_root"
+                    entry["error"] = "source_root is not set"
+                elif not os.path.isdir(root):
+                    entry["status"] = "source_unreachable"
+                    entry["error"] = "source_root is missing or not a directory: %s" % root
+                else:
+                    entry.update(_scan_source_root(root))
+                recipe_id = series.get("active_recipe_id")
+                if recipe_id:
+                    try:
+                        recipe = get_recipe(recipe_conn, int(recipe_id))
+                        entry["recipe"] = {
+                            "id": recipe["id"],
+                            "recipe_key": recipe["recipe_key"],
+                            "version": recipe["version"],
+                            "status": recipe["status"],
+                        }
+                        if recipe["status"] == "disabled":
+                            entry["status"] = "recipe_disabled"
+                            entry["error"] = "active recipe is disabled: %s" % recipe["recipe_key"]
+                        else:
+                            _path, actual = script_hash_for(workspace, recipe)
+                            if actual != recipe["script_sha256"]:
+                                entry["status"] = "recipe_changed"
+                                entry["error"] = "recipe script hash changed: %s" % recipe["recipe_key"]
+                    except RecipeError as exc:
+                        entry["status"] = "recipe_missing"
+                        entry["error"] = str(exc)
+                if entry["error"]:
+                    report["errors"].append("%s: %s" % (series["series_key"], entry["error"]))
+                elif not args.dry_run:
+                    repo.touch_series(series["series_key"], now)
+    finally:
+        engine.dispose()
+        recipe_conn.close()
+
+    report["status"] = "ok" if not report["errors"] else "needs_review"
+    _print_json(report)
+    return 0 if report["status"] == "ok" else 1
+
+
 def cmd_prune(args):
     if args.series is None and not args.all_airing:
         raise RecipeError("prune requires --series or --all-airing")
@@ -928,6 +1044,17 @@ def build_parser():
     reject.add_argument("--plan-id", required=True)
     reject.add_argument("--reason", required=True)
     reject.set_defaults(func=cmd_reject)
+
+    sync = sub.add_parser(
+        "sync", help="refresh tracked series state from source_root and recipe"
+    )
+    _add_common(sync)
+    sync.add_argument("--series", help="exact series_key (default: all)")
+    sync.add_argument(
+        "--airing-only", action="store_true", help="only airing_status=airing"
+    )
+    sync.add_argument("--dry-run", action="store_true", help="report without updating")
+    sync.set_defaults(func=cmd_sync)
 
     prune = sub.add_parser(
         "prune", help="remove library links whose source file disappeared"

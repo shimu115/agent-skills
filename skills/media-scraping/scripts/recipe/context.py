@@ -537,6 +537,13 @@ def validate_context(
     sources = _validate_sources(
         doc.get("sources"), workspace, library_root, units, verify_snapshot
     )
+    source_root = doc.get("source_root")
+    if source_root is not None:
+        source_root = _require_str(source_root, "source_root")
+        source_root = os.path.expanduser(source_root)
+        if not os.path.isabs(source_root):
+            raise RecipeError("source_root must be an absolute path: %s" % source_root)
+        source_root = os.path.normpath(source_root)
     return {
         "schema": CONTEXT_SCHEMA,
         "run_id": run_id,
@@ -550,7 +557,7 @@ def validate_context(
         "series": series,
         "units": units,
         "sources": sources,
-        "source_root": doc.get("source_root"),
+        "source_root": source_root,
         "metadata_source": doc.get("metadata_source"),
     }
 
